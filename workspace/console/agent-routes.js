@@ -23,7 +23,7 @@ function createAgentRoutes({ workspace, sample = false, isolated = false } = {})
     const fixed = { id:'demo-fixed',company:'青屿工坊（样例）',job:'AI 产品经理',interview:true, subject:'内容创作岗位一面邀请',
       positionLink:sampleRows[0].url,interviewAt:day + 'T14:00',interviewRound:'一面' };
     return [fixed, { ...fixed,id:'demo-copy',subject:'同一场面试的重复通知' },
-      { ...fixed,id:'demo-ambiguous',subject:'另一封面试邀请，职位链接缺失',positionLink:'',interviewAt:day+'T16:00' }];
+      { ...fixed,id:'demo-ambiguous',subject:'上海团队邀请你参加一面，职位链接缺失',positionLink:'',interviewAt:day+'T16:00' }];
   };
   const useAuto = () => sample ? auto : L.loadConsoleState().agentAuto === true;
   const account = () => sample ? { provider:'gmail', email:'candidate@example.test', secretVariable:'SAMPLE_MAIL_KEY' } : mailbox.config();
@@ -101,4 +101,20 @@ function createAgentRoutes({ workspace, sample = false, isolated = false } = {})
   };
   return { routes, pendingCount:() => interview.scan({apply:false}).pending.length, tick:() => useAuto() ? scan() : null };
 }
-module.exports = { createAgentRoutes };
+function sampleAgentRoutes() {
+  const { blank, makeWorkspace } = require('./local-workspace.js');
+  let data = blank();
+  const workspace = makeWorkspace({ load:() => structuredClone(data), save:value => { data = value; },
+    lock:fn => fn(), sources:() => ({ rows:[], events:[] }) });
+  const agent = createAgentRoutes({ workspace, sample:true, isolated:true });
+  return {
+    ...agent.routes,
+    'GET /api/state': () => ({ rehearse:true, agentIsolated:true, agentPending:agent.pendingCount(), status:{cards:[]},
+      decisions:[], older:[], held:[], mails:[], activity:[], queue:[], closings:[], columns:{replied:[],closed:[]} }),
+    'GET /api/table': () => workspace.table(),
+    'GET /api/calendar': () => workspace.calendar(),
+    'POST /api/workspace/application': b => workspace.mutate('rows', b),
+    'POST /api/workspace/event': b => workspace.mutate('events', b),
+  };
+}
+module.exports = { createAgentRoutes, sampleAgentRoutes };

@@ -403,7 +403,17 @@ function ask({ k = '确认', title, to = '', msg = '', attach = '', ok = '确认
   const btn = $('#dlg-ok'); btn.textContent = ok; btn.className = 'btn ' + (danger ? 'danger' : 'solid');
   d.returnValue = '';
   d.showModal(); btn.focus();
-  return new Promise(r => d.addEventListener('close', () => r(d.returnValue === 'yes'), { once: true }));
+  return new Promise(resolve => {
+    const form = d.querySelector('form');
+    const finish = value => {
+      form.onsubmit = null;
+      d.oncancel = null;
+      d.close(value);
+      resolve(value === 'yes');
+    };
+    form.onsubmit = event => { event.preventDefault(); finish(event.submitter?.value || 'no'); };
+    d.oncancel = event => { event.preventDefault(); finish('no'); };
+  });
 }
 
 async function api(method, url, body) {

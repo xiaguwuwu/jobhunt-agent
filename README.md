@@ -12,10 +12,37 @@ JobHuntBot is a local-first job search workbench that links interview invitation
 
 ## 配置与接入
 
-### 启动工作台
+### Windows 下载和启动
 
-- Windows x64 用户解压整个安装包，双击 `Start-Agent.cmd`。BOSS 功能需要本机安装 Chrome。
-- 从源码启动需要 Node.js 24 或更高版本。在仓库根目录运行：
+1. 从 [GitHub Releases](https://github.com/xiaguwuwu/jobhunt-agent/releases/latest) 下载 **`JobHuntBot-Agent-Windows-x64.zip`**。这个包适用于 Windows x64，已包含运行所需的 Node.js。
+2. 右键 ZIP，选「全部解压缩」。打开解压出来的 `JobHuntBot-Agent` 文件夹，确认两个启动文件和 `runtime`、`workspace` 都在同一层。
+3. 先双击 **`Start-Sample.cmd`**。浏览器会打开[样例工作台](http://localhost:18432/#/agent)。点「批量投递」，可以模拟 BOSS 投递，或生成样例邮件、预览、确认发送。到「投递表」核对回执。样例无需授权，不发送任何消息，关闭启动窗口后会重置。
+4. 要接自己的账号，双击 **`Start-Agent.cmd`**。浏览器会打开[本机工作台](http://localhost:18431/#/agent)。进入「求职 Agent → 账号和模型」，启动窗口保持开着。若浏览器没有自动打开，点击上面的本机地址。
+
+换新版时解压到新文件夹，再打开新版启动文件。关闭旧版窗口以避免端口占用。正式数据和专用 Chrome 登录保存在 `%LOCALAPPDATA%\JobHuntBot Agent`。
+
+### 连接自己的 BOSS、邮箱和模型
+
+**BOSS 直聘** · 先安装 Chrome。在工作台点「打开 BOSS 登录」，在弹出的专用 Chrome 中自行扫码或登录。看到 BOSS 消息页后回到工作台点「检查登录」。日常 Chrome 里的登录不会带到这个独立窗口。
+
+**邮箱和模型的授权码怎么放** · 按 Win 键搜索「编辑帐户的环境变量」。在「用户变量」里点「新建」，把下表的**变量名**填到名称栏，把服务商给你的**授权码或密钥**填到值栏。点「确定」保存。回到工作台，相应输入框只填变量名。
+
+| 要连接的服务 | 用户变量名 | 到哪里取值 |
+| --- | --- | --- |
+| Gmail | `JOBHUNT_MAIL_APP_PASSWORD` | 开启两步验证后创建[应用专用密码](https://support.google.com/accounts/answer/185833)。如果 Google 账号无法创建应用专用密码，可以用 QQ 邮箱。 |
+| QQ 邮箱 | `JOBHUNT_MAIL_APP_PASSWORD` | 在网页版邮箱设置里开启 IMAP/SMTP 服务，按提示生成授权码。 |
+| 模型 | `JOBHUNT_AGENT_MODEL_KEY` | 从你的模型提供商获取 API 密钥。 |
+| 网上找岗（邮件投递用） | `JOBHUNT_AGENT_SEARCH_KEY` | 从 [Brave Search API](https://brave.com/search/api/) 获取密钥。演练和 BOSS 投递无需这一项。 |
+
+1. 在「邮箱账号」选择 Gmail 或 QQ，填自己的邮箱地址、对应的变量名，点「验证并连接邮箱」。看到「当前连接」和自己的地址即验证完成。
+2. 在「模型接口」填服务商给出的接口协议、地址和模型名。DeepSeek 示例为「OpenAI 兼容 / DeepSeek」、`https://api.deepseek.com`、`deepseek-flash`。点「测试模型连接」，通过后点「保存模型设置」。也可按服务商说明配置 Claude Messages 或 Gemini GenerateContent。[DeepSeek 官方配置](https://api-docs.deepseek.com/)
+3. 在「求职档案」保存目标岗位、能用于写投递内容的本人经历，以及简历 PDF 的完整路径，例如 `C:\Users\你的用户名\Documents\简历.pdf`。路径包含空格也无需加引号。
+
+正式版的「批量投递」会联系真实招聘方。BOSS 每批最多联系 10 个岗位。邮件先预览收件人、正文和附件，再由你确认；回执表示发信服务器已接收。使用来信整理和邮件找岗时，模型会收到为处理任务所需的来信、岗位信息或经历。
+
+### 从源码运行
+
+在仓库根目录使用 Node.js 24 或更高版本：
 
 ```powershell
 cd workspace/console
@@ -23,24 +50,9 @@ npm ci --ignore-scripts
 node server.js --agent-local
 ```
 
-打开 [本机工作台](http://localhost:18431/#/agent)。账号设置和求职记录保存在 Windows 用户数据目录 `%LOCALAPPDATA%\JobHuntBot Agent`。源码运行可以通过 `JOBHUNT_AGENT_DATA` 指定独立目录，通过 `JOBHUNT_AGENT_PORT` 指定端口。
+改用 `node server.js --agent-sample` 可启动隔离的样例工作台。源码运行可通过 `JOBHUNT_AGENT_DATA` 指定独立数据目录，通过 `JOBHUNT_AGENT_PORT` 指定正式工作台端口。
 
-### 连接账号和模型
-
-进入「求职 Agent → 账号和模型」：
-
-| 设置 | 操作 |
-| --- | --- |
-| BOSS 直聘 | 点「打开 BOSS 登录」，在专用 Chrome 里自行登录，再点「检查登录」。 |
-| Gmail | 用启用了两步验证并支持应用专用密码的 Google 账号。把应用专用密码保存在本机用户环境变量里，例如 `JOBHUNT_MAIL_APP_PASSWORD`。填写 Gmail 地址和该变量名，然后点「验证并连接邮箱」。 |
-| QQ 邮箱 | 在 QQ 邮箱开启 IMAP/SMTP 服务。把生成的授权码保存在本机用户环境变量里，再填写邮箱和变量名。 |
-| 模型 | 选择 OpenAI 兼容、Claude Messages 或 Gemini GenerateContent。填写服务地址、模型名和密钥的用户环境变量名，例如 `JOBHUNT_AGENT_MODEL_KEY`。先测试连接，再保存。DeepSeek 选择 OpenAI 兼容。 |
-| 求职档案 | 填写目标岗位、能用于写投递邮件的经历，以及本机简历 PDF 的绝对路径。 |
-| 网站找岗 | 把 Brave Search API 密钥保存在 `JOBHUNT_AGENT_SEARCH_KEY`。要发邮件时先连接自己的邮箱。 |
-
-在「面试邮件」可以手动检查，或开启自动整理。本机工作台运行期间会定期处理来信。模型在使用邮箱整理或找岗功能时，会接收用于判断的来信文本、岗位网页和必要的经历摘要。请根据自己的数据授权选择模型服务。
-
-BOSS 每次筛选至多 10 个合适岗位并发站内招呼。邮件每次搜索至多准备 10 个通过来源核对的岗位，预览收件人、正文和 PDF 附件后，由使用者确认发送。显示的邮件回执是发信服务器的接收结果。
+在「面试邮件」可手动检查，也可开启自动整理。工作台运行期间会检查已连接邮箱，把能核实的邀请关联到岗位和日历。
 
 ### 让其他 AI Agent 协作
 

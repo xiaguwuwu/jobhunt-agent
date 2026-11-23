@@ -4,7 +4,7 @@ const L = require('./lib.js');
 const file = () => path.join(L.stateDir(), 'model-provider.json');
 const defaultModel = () => ({
   protocol:'openai', endpoint:(process.env.JOBHUNT_AGENT_ISOLATED !== '1' && process.env.DEEPSEEK_BASE_URL) || 'https://api.deepseek.com',
-  model:(process.env.JOBHUNT_AGENT_ISOLATED !== '1' && process.env.DEEPSEEK_MODEL) || 'deepseek-chat',
+  model:process.env.JOBHUNT_AGENT_ISOLATED === '1' ? 'deepseek-flash' : process.env.DEEPSEEK_MODEL || 'deepseek-chat',
   keyVariable:process.env.JOBHUNT_AGENT_ISOLATED === '1' ? 'JOBHUNT_AGENT_MODEL_KEY' : 'DEEPSEEK_API_KEY', legacy:true,
 });
 const load = () => L.readJSON(file(), null) || defaultModel();
@@ -29,7 +29,8 @@ function secret(name) {
   if (value) return value;
   if (process.platform !== 'win32') return '';
   try {
-    const out = require('node:child_process').execFileSync('reg', ['query','HKCU\\Environment','/v',name], { encoding:'utf8', windowsHide:true });
+    const out = require('node:child_process').execFileSync('reg', ['query','HKCU\\Environment','/v',name],
+      { encoding:'utf8', windowsHide:true, stdio:['ignore','pipe','ignore'] });
     return out.match(new RegExp('^\\s*' + name + '\\s+REG_\\w+\\s+(.+)$','m'))?.[1].trim() || '';
   } catch (_) { return ''; }
 }

@@ -4,7 +4,8 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const isolated = process.argv.includes('--agent-local');
+const AGENT_SAMPLE = process.argv.includes('--agent-sample');
+const isolated = AGENT_SAMPLE || process.argv.includes('--agent-local');
 if (isolated) {
   const base = process.env.LOCALAPPDATA || require('node:os').homedir();
   process.env.JOBHUNT_STATE_DIR = process.env.JOBHUNT_AGENT_DATA || path.join(base,'JobHuntBot Agent');
@@ -27,7 +28,7 @@ const V = isolated ? null : require('./views.js');
 const RC = isolated ? null : require('./reconcile.js');
 const P = require('./position.js');
 const { workspace: W } = require('./local-workspace.js');
-const { createAgentRoutes } = require('./agent-routes.js');
+const { createAgentRoutes, sampleAgentRoutes } = require('./agent-routes.js');
 const agent = createAgentRoutes({ workspace:W, isolated });
 
 const PORT = Number(isolated ? process.env.JOBHUNT_AGENT_PORT || 18431 : process.env.JOBHUNT_CONSOLE_PORT || 8421);
@@ -426,8 +427,9 @@ const isolatedRoutes = {
   'POST /api/workspace/event': b => W.mutate('events',b),
 };
 
-function createServer({ sample = REHEARSE } = {}) {
-  const handlers = sample ? require('./rehearsal.js').sampleRoutes() : isolated ? isolatedRoutes : routes;
+function createServer({ sample = REHEARSE, agentSample = AGENT_SAMPLE } = {}) {
+  const demo = sample || agentSample;
+  const handlers = agentSample ? sampleAgentRoutes() : sample ? require('./rehearsal.js').sampleRoutes() : isolated ? isolatedRoutes : routes;
   return http.createServer(async (req, res) => {
     try {
       const host = req.headers.host || '';
@@ -458,15 +460,15 @@ function createServer({ sample = REHEARSE } = {}) {
       }
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
         const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
-        if (sample || isolated) headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'";
+        if (demo || isolated) headers['Content-Security-Policy'] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'";
         res.writeHead(200, headers);
         const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
-        return res.end(sample || isolated ? html.replace('href="http://localhost:8420/dashboard.html"', 'href="/#/table"') : html);
+        return res.end(demo || isolated ? html.replace('href="http://localhost:8420/dashboard.html"', 'href="/#/table"') : html);
       }
-      if (sample && req.method === 'POST') throw problem(405, '演练不执行此操作');
+      if (demo && req.method === 'POST') throw problem(405, '演练不执行此操作');
       throw problem(404, 'Not found');
     } catch (e) {
-      if (!e.httpStatus && !sample) L.log(`接口出错：${e.stack || e.message}`);
+      if (!e.httpStatus && !demo) L.log(`接口出错：${e.stack || e.message}`);
       if (!res.headersSent) sendJSON(res, e.httpStatus || 500, { ok: false, error: e.message });
     }
   });
@@ -477,17 +479,19 @@ module.exports = { createServer, watchdog, reasonKey, repairSync, repairMailCale
 if (require.main === module) {
   const server = createServer();
   server.requestTimeout = 0;
-  const port = REHEARSE ? Number(process.env.JOBHUNT_REHEARSAL_PORT || 18421) : PORT;
+  const demo = REHEARSE || AGENT_SAMPLE;
+  const port = AGENT_SAMPLE ? Number(process.env.JOBHUNT_AGENT_SAMPLE_PORT || 18432) :
+    REHEARSE ? Number(process.env.JOBHUNT_REHEARSAL_PORT || 18421) : PORT;
   server.listen(port, '127.0.0.1', () => {
-    console.log(`${REHEARSE ? '样例演练' : '求职控制台'}已启动：http://localhost:${server.address().port}${isolated ? '/#/agent' : ''}`);
+    console.log(`${demo ? '样例演练' : '求职控制台'}已启动：http://localhost:${server.address().port}${isolated ? '/#/agent' : ''}`);
     if (process.argv.includes('--open') && process.platform === 'win32') {
       require('node:child_process').execFile('explorer.exe', ['http://localhost:' + server.address().port + '/#/agent'], () => {});
     }
-    if (!REHEARSE) L.log('控制台启动');
+    if (!demo) L.log('控制台启动');
   });
   server.on('error', e => { console.error(`控制台启动失败：${e.message}`); process.exitCode = 1; });
   // 投递看板（8420）跟着控制台一起起，不用再单独开窗口。8420 已经被占（手动开了一份）就跳过
-  if (!REHEARSE) server.once('listening', () => {
+  if (!demo) server.once('listening', () => {
     const refreshAgent = async () => {
       try { await agent.tick(); } catch (e) { L.log('Agent 处理邮件失败：' + e.message); }
     };
