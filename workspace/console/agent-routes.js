@@ -1,0 +1,104 @@
+const L = require('./lib.js');
+const P = require('./position.js');
+const B = require('./boss.js');
+const provider = require('./model-provider.js');
+const mailbox = require('./agent-mailbox.js');
+const profileStore = require('./agent-profile.js');
+const { createInterviewAgent } = require('./interview-agent.js');
+const { createEmailApply, searchVariable } = require('./email-apply.js');
+
+function createAgentRoutes({ workspace, sample = false, isolated = false } = {}) {
+  let sampleRows = [], storedBatch = null, auto = false, sampleProfile = {}, sampleModel = {
+    protocol:'openai', endpoint:'https://api.example.test/v1', model:'sample-model', keyVariable:'SAMPLE_MODEL_KEY',
+  };
+  const sampleMails = () => {
+    if (!sampleRows.length) {
+      for (const [role, city] of [['content','杭州'],['platform','上海']]) {
+        const url = 'https://careers.example.test/' + role;
+        const id = workspace.mutate('rows',{kind:'save',company:'青屿工坊（样例）',job:'AI 产品经理',status:'已回复',city,url}).id;
+        sampleRows.push({ id,url });
+      }
+    }
+    const day = L.localIso(new Date(Date.now()+86400000)).slice(0,10);
+    const fixed = { id:'demo-fixed',company:'青屿工坊（样例）',job:'AI 产品经理',interview:true, subject:'内容创作岗位一面邀请',
+      positionLink:sampleRows[0].url,interviewAt:day + 'T14:00',interviewRound:'一面' };
+    return [fixed, { ...fixed,id:'demo-copy',subject:'同一场面试的重复通知' },
+      { ...fixed,id:'demo-ambiguous',subject:'另一封面试邀请，职位链接缺失',positionLink:'',interviewAt:day+'T16:00' }];
+  };
+  const useAuto = () => sample ? auto : L.loadConsoleState().agentAuto === true;
+  const account = () => sample ? { provider:'gmail', email:'candidate@example.test', secretVariable:'SAMPLE_MAIL_KEY' } : mailbox.config();
+  const readMails = () => sample ? (sampleRows.length ? sampleMails() : []) : account() ? mailbox.stored() :
+    isolated ? [] : require('./gmail.js').recentMails({ days:30 });
+  const interview = createInterviewAgent({ workspace,mails:readMails });
+  const emailApply = createEmailApply({ workspace,sample,...(sample ? { load:()=>storedBatch,save:s=>{storedBatch=structuredClone(s);} } : {}) });
+  let checking = null, bossBatch = null;
+  const currentProfile = () => sample ? sampleProfile : profileStore.load();
+  const currentModel = () => sample ? sampleModel : provider.load();
+  async function scan({ readMailbox = true } = {}) {
+    if (checking) return checking;
+    checking = (async () => {
+      if (sample) sampleMails();
+      if (!sample && readMailbox && account()) await mailbox.refresh();
+      return interview.scan();
+    })().finally(() => { checking = null; });
+    return checking;
+  }
+  async function boss(input) {
+    if (input.confirm !== true) throw new Error('请确认后启动本批 BOSS 投递');
+    if (bossBatch?.state === 'running') throw new Error('已有一批 BOSS 投递正在执行');
+    if (sample) {
+      const table = workspace.table();
+      const sent = [];
+      for (let i=1; i<=10; i++) {
+        const url = 'https://www.zhipin.com/job_detail/sample-agent-apply-' + i + '.html';
+        if ([...table.rows,...table.archived].some(r=>P.positionUrl(r.url)===url)) continue;
+        const item = { company:'样例公司 ' + i, title:'AI 产品经理 · ' + i, url };
+        workspace.mutate('rows',{kind:'save',company:item.company,job:item.title,url,status:'推进中',notes:'模拟 BOSS 已打招呼'});
+        sent.push(item);
+      }
+      bossBatch = { state:'done', count:sent.length, jobs:sent, sample:true };
+      return bossBatch;
+    }
+    const run = { state:'running', count:0, jobs:[] };
+    bossBatch = run;
+    require('./apply.js').runBatch({ count:10 }).then(result => {
+      Object.assign(run,{ state:'done',count:result.sent.length, jobs:result.sent.map(x=>({ company:x.company,title:x.title,
+        url:'https://www.zhipin.com/job_detail/'+x.id+'.html', partial:!x.intro })),
+        stop:result.stop || result.recordError || '', held:result.held.length });
+    },error=>Object.assign(run,{state:'error',stop:error.message}));
+    return run;
+  }
+  const routes = {
+    'GET /api/agent': () => ({ sample, isolated, auto:useAuto(), interview:interview.scan({apply:false}), account:account(), profile:currentProfile(),
+      model:currentModel(), modelConfigured:sample || Boolean(provider.secret(currentModel().keyVariable)),
+      searchConfigured:sample || Boolean(provider.secret(searchVariable())), searchVariable:searchVariable(), boss:bossBatch, emailBatch:emailApply.batch() }),
+    'POST /api/agent/scan': () => scan(),
+    'POST /api/agent/interview': b => interview.resolve(b),
+    'POST /api/agent/auto': b => {
+      if (sample) auto = b.enabled === true;
+      else L.updateConsoleState(s=>{s.agentAuto=b.enabled===true;});
+      return { ok:true, auto:useAuto() };
+    },
+    'POST /api/agent/model': b => ({ model:sample ? (sampleModel = provider.clean(b)) : provider.save(b) }),
+    'POST /api/agent/model/test': b => sample ? { ok:true,sample:true } : provider.ping(provider.clean(b)),
+    'POST /api/agent/profile': b => ({ profile:sample ? (sampleProfile = { direction:String(b.direction||'').slice(0,160), facts:'', resume:'' }) : profileStore.save(b) }),
+    'POST /api/agent/mailbox': b => sample ? { account:account() } : mailbox.connect(b).then(account=>({ account })),
+    'POST /api/agent/boss/login': async () => {
+      if (sample) return { ok:true,sample:true };
+      if (L.busyBy() || L.lockAge(L.P.consoleLock) < 15 || bossBatch?.state === 'running') throw new Error('BOSS 正在执行其他任务，稍后再登录');
+      await B.ensureChrome({ visible:true });
+      return { ok:true };
+    },
+    'POST /api/agent/boss/verify': async () => {
+      if (sample) return { ok:true,sample:true };
+      if (L.busyBy() || L.lockAge(L.P.consoleLock) < 15 || bossBatch?.state === 'running') throw new Error('BOSS 正在执行其他任务，稍后再检查');
+      await B.gotoChat();
+      return { ok:true };
+    },
+    'POST /api/agent/boss': b => boss(b),
+    'POST /api/agent/email/discover': b => emailApply.discover(b,currentProfile()),
+    'POST /api/agent/email/send': b => emailApply.run(b),
+  };
+  return { routes, pendingCount:() => interview.scan({apply:false}).pending.length, tick:() => useAuto() ? scan() : null };
+}
+module.exports = { createAgentRoutes };
