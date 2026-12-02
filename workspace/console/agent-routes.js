@@ -6,6 +6,7 @@ const mailbox = require('./agent-mailbox.js');
 const profileStore = require('./agent-profile.js');
 const { createInterviewAgent } = require('./interview-agent.js');
 const { createEmailApply, searchVariable } = require('./email-apply.js');
+const { createNotifications, interviewNotices } = require('./agent-notifications.js');
 
 function createAgentRoutes({ workspace, sample = false, isolated = false } = {}) {
   let sampleRows = [], storedBatch = null, auto = false, sampleProfile = {}, sampleModel = {
@@ -31,21 +32,53 @@ function createAgentRoutes({ workspace, sample = false, isolated = false } = {})
     isolated ? [] : require('./gmail.js').recentMails({ days:30 });
   const interview = createInterviewAgent({ workspace,mails:readMails });
   const emailApply = createEmailApply({ workspace,sample,...(sample ? { load:()=>storedBatch,save:s=>{storedBatch=structuredClone(s);} } : {}) });
-  let checking = null, bossBatch = null;
+  const reminders = createNotifications();
+  let checking = null, bossBatch = null, bossInbox = [], inboxRefresh = null;
   const currentProfile = () => sample ? sampleProfile : profileStore.load();
   const currentModel = () => sample ? sampleModel : provider.load();
+  function messageUpdates() {
+    const mails = sample ? [{ subject:'青屿工坊｜上海团队面试邀请', receivedAt:L.localIso() }] :
+      account() ? mailbox.updates() : isolated ? [] : require('./gmail.js').recentMails({days:14});
+    return {
+      boss:sample ? [{ company:'青屿工坊（样例）', role:'AI 产品经理', msg:'想约一次视频面试', time:'今天', status:'' }] : bossInbox,
+      mail:mails.map(m=>({ subject:m.subject || m.company || '', time:m.receivedAt || m.time || '', url:m.url || '' })).slice(0,40),
+    };
+  }
+  function refreshMessages() {
+    if (sample) return Promise.resolve({ ...messageUpdates(), warnings:[] });
+    if (inboxRefresh) return inboxRefresh;
+    const boss = async () => {
+      if (L.busyBy() || bossBatch?.state === 'running') throw new Error('BOSS 正在运行其他任务，请稍后刷新');
+      bossInbox = (await B.readMessageList()).slice(0,40).map(({ company,role,msg,time,unread,status }) =>
+        ({ company,role,msg,time,unread,status }));
+    };
+    inboxRefresh = Promise.allSettled([boss(),account() ? mailbox.refresh() : null])
+      .then(results => ({ ...messageUpdates(), warnings:results.map((r,i) =>
+        r.status === 'rejected' ? (i === 0 ? 'BOSS：' : '邮箱：') + r.reason.message : '').filter(Boolean) }))
+      .finally(()=>{ inboxRefresh = null; });
+    return inboxRefresh;
+  }
   async function scan({ readMailbox = true } = {}) {
     if (checking) return checking;
     checking = (async () => {
       if (sample) sampleMails();
       if (!sample && readMailbox && account()) await mailbox.refresh();
-      return interview.scan();
+      const result = interview.scan({ availability:await availability() });
+      if (!sample && reminders.status().enabled) {
+        await reminders.publish(interviewNotices(result.pending,readMails(),workspace.mailReviews(),workspace.calendar().events));
+      }
+      return result;
     })().finally(() => { checking = null; });
     return checking;
   }
+  async function availability() {
+    if (sample || isolated || process.env.JOBHUNT_LOCAL_ONLY === '1') return {};
+    const result = await require('./views.js').events({ fresh:true });
+    return { busy:result.busy || [], unavailable:result.err ? '暂未核对飞书忙闲，日程未新增' : '' };
+  }
   async function boss(input) {
     if (input.confirm !== true) throw new Error('请确认后启动本批 BOSS 投递');
-    if (bossBatch?.state === 'running') throw new Error('已有一批 BOSS 投递正在执行');
+    if (bossBatch?.state === 'running' || inboxRefresh) throw new Error('已有 BOSS 操作正在执行');
     if (sample) {
       const table = workspace.table();
       const sent = [];
@@ -69,29 +102,50 @@ function createAgentRoutes({ workspace, sample = false, isolated = false } = {})
     return run;
   }
   const routes = {
-    'GET /api/agent': () => ({ sample, isolated, auto:useAuto(), interview:interview.scan({apply:false}), account:account(), profile:currentProfile(),
-      model:currentModel(), modelConfigured:sample || Boolean(provider.secret(currentModel().keyVariable)),
-      searchConfigured:sample || Boolean(provider.secret(searchVariable())), searchVariable:searchVariable(), boss:bossBatch, emailBatch:emailApply.batch() }),
+    'GET /api/agent': () => ({ sample, isolated, auto:useAuto(), interview:interview.scan({apply:false}), inbox:messageUpdates(), account:account(), profile:currentProfile(),
+      model:currentModel(), modelConfigured:sample || Boolean(provider.keyFor(currentModel())),
+      searchConfigured:sample || Boolean(provider.secret(searchVariable())), searchVariable:searchVariable(), boss:bossBatch, emailBatch:emailApply.batch(),
+      notifications:sample ? null : reminders.status() }),
+    'POST /api/agent/notifications': b => {
+      if (sample) throw new Error('样例不会连接真实提醒渠道');
+      return reminders.configure(b);
+    },
     'POST /api/agent/scan': () => scan(),
-    'POST /api/agent/interview': b => interview.resolve(b),
+    'POST /api/agent/interview': async b => interview.resolve(b,b.kind === 'save' ? await availability() : {}),
     'POST /api/agent/auto': b => {
       if (sample) auto = b.enabled === true;
       else L.updateConsoleState(s=>{s.agentAuto=b.enabled===true;});
       return { ok:true, auto:useAuto() };
     },
-    'POST /api/agent/model': b => ({ model:sample ? (sampleModel = provider.clean(b)) : provider.save(b) }),
-    'POST /api/agent/model/test': b => sample ? { ok:true,sample:true } : provider.ping(provider.clean(b)),
+    'POST /api/agent/model': b => {
+      if (sample) return { model:(sampleModel = provider.clean(b)) };
+      const key = provider.suppliedKey(b.apiKey);
+      const config = provider.save(b);
+      provider.setSessionKey(config,key);
+      return { model:config };
+    },
+    'POST /api/agent/model/test': b => {
+      if (sample) return { ok:true,sample:true };
+      const config = provider.clean(b), key = provider.suppliedKey(b.apiKey) || provider.keyFor(config);
+      return provider.ping(config,{key});
+    },
+    'POST /api/agent/resume': b => sample ?
+      { profile:currentProfile(), text:'样例经历：负责产品分析，整理用户反馈并迭代工作台。' } : profileStore.upload(b),
+    'POST /api/agent/resume/analyze': () => sample ?
+      { direction:'AI 产品经理', facts:'样例经历：负责产品分析，整理用户反馈并迭代工作台。' } : profileStore.analyze(),
+    'GET /api/agent/inbox': () => messageUpdates(),
+    'POST /api/agent/inbox/refresh': () => refreshMessages(),
     'POST /api/agent/profile': b => ({ profile:sample ? (sampleProfile = { direction:String(b.direction||'').slice(0,160), facts:'', resume:'' }) : profileStore.save(b) }),
     'POST /api/agent/mailbox': b => sample ? { account:account() } : mailbox.connect(b).then(account=>({ account })),
     'POST /api/agent/boss/login': async () => {
       if (sample) return { ok:true,sample:true };
-      if (L.busyBy() || L.lockAge(L.P.consoleLock) < 15 || bossBatch?.state === 'running') throw new Error('BOSS 正在执行其他任务，稍后再登录');
+      if (L.busyBy() || L.lockAge(L.P.consoleLock) < 15 || bossBatch?.state === 'running' || inboxRefresh) throw new Error('BOSS 正在执行其他任务，稍后再登录');
       await B.ensureChrome({ visible:true });
       return { ok:true };
     },
     'POST /api/agent/boss/verify': async () => {
       if (sample) return { ok:true,sample:true };
-      if (L.busyBy() || L.lockAge(L.P.consoleLock) < 15 || bossBatch?.state === 'running') throw new Error('BOSS 正在执行其他任务，稍后再检查');
+      if (L.busyBy() || L.lockAge(L.P.consoleLock) < 15 || bossBatch?.state === 'running' || inboxRefresh) throw new Error('BOSS 正在执行其他任务，稍后再检查');
       await B.gotoChat();
       return { ok:true };
     },

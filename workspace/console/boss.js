@@ -48,6 +48,17 @@ function buildOpen(s, name, company) { return replaceDecl(s.open, /const NAME = 
 function buildText(s, text) { return replaceDecl(s.text, /const TEXT = 'TEXT';/, `const TEXT = ${S(text)};`); }
 function buildResume(s, file) { return replaceDecl(s.resume, /const FILE = '[^']*';/, `const FILE = ${S(file)};`); }
 function buildGreet(s, text) { return replaceDecl(s.greet, /const TEXT = 'TEXT';/, `const TEXT = ${S(text)};`); }
+function jobPageMatches(url, jobId) {
+  try {
+    const page = new URL(url);
+    return page.origin === 'https://www.zhipin.com' && page.pathname === '/job_detail/' + jobId + '.html';
+  }
+  catch (_) { return false; }
+}
+function onJobPage(jobId, code) {
+  return `if (!(${jobPageMatches.toString()})(location.href, ${S(jobId)})) throw new Error('页面已切换，无法核对原职位');
+${code}`;
+}
 
 // ---- 发之前核对对话 ----
 const norm = s => String(s || '').replace(/\s+/g, '').replace(/…$/, '');
@@ -171,13 +182,29 @@ const position = (document.querySelector('.chat-position-content')?.innerText ||
 // 猎头或招聘顾问的抬头可能不写公司；列表 / 搜索结果已经核对过公司，再用职位卡片复核一次即可。
 const companyOk = head.includes(COMPANY) || /猎头/.test(head) || position.includes(COMPANY);
 if (!head.includes(NAME) || !companyOk) throw new Error('打开的对话不是 ' + COMPANY + ' 的 ' + NAME + '：' + head.slice(0, 40) + ' / ' + position.slice(0, 40));
-JSON.stringify({ res, jobId });`;
+const selected = li && (li.matches('.active,.selected,[aria-selected="true"]') ||
+  li.querySelector('.friend-content.active,.friend-content.selected,[aria-selected="true"]'));
+JSON.stringify({ res, jobId, selected: Boolean(selected) });`;
 }
 // 只读当前打开的对话（取自 boss-act-prompt.md 的 a 段点开之后的部分）
 function buildReadOpen(s) {
   const at = s.open.indexOf('const job =');
   if (at < 0) throw new Error('boss-act-prompt.md 的 a 段结构变了，找不到读对话的部分');
   return s.open.slice(at);
+}
+function messageListScript() {
+  const portable = path.join(__dirname,'boss-greeting.json');
+  if (process.env.JOBHUNT_AGENT_ISOLATED === '1' && fs.existsSync(portable)) {
+    const { list } = JSON.parse(fs.readFileSync(portable,'utf8'));
+    if (list) return list;
+  }
+  return jsBlockAfter(fs.readFileSync(path.join(L.AUTOMATION,'boss-reply-prompt.md'),'utf8'),'3. 用');
+}
+async function readMessageList() {
+  await gotoChat();
+  const data = JSON.parse(await evalJs(messageListScript()));
+  if (!data.count) throw new Error('BOSS 消息列表未加载，请在专用 Chrome 核对登录');
+  return data.items;
 }
 
 // ---- 动作 ----
@@ -191,18 +218,21 @@ async function readChat(scripts, name, company, job = '', expectedUrl = '') {
 async function readCurrentChat(scripts, name, company, job = '', expectedUrl = '') {
   const located = JSON.parse(await evalJs(buildLocate(name, company, P.bossPosition(job).job, expectedUrl)));
   const raw = await evalJs(buildReadOpen(scripts));
-  const chat = checkChatPosition(JSON.parse(raw), job);
-  const fromCard = P.bossPostingUrl(chat.url);
-  const fromList = (job || expectedUrl) && located.jobId ? P.bossPostingUrl(`https://www.zhipin.com/job_detail/${located.jobId}.html`) : '';
-  const url = fromCard && fromList && fromCard !== fromList ? '' : fromCard || fromList;
-  if (P.bossPostingUrl(expectedUrl) && url !== P.bossPostingUrl(expectedUrl)) throw new Error('当前对话的原职位链接无法核对');
-  return { ...chat, url };
+  return checkChatPosition(JSON.parse(raw), job, expectedUrl, located);
 }
 
-function checkChatPosition(chat, job) {
-  const { jobKey } = P;
-  if (job && jobKey(chat.job) !== jobKey(job)) throw new Error('打开的 Boss 对话岗位与记录不一致，请先核对原职位');
-  return chat;
+function checkChatPosition(chat, job, expectedUrl = '', located = {}) {
+  const expected = P.bossPostingUrl(expectedUrl);
+  const card = P.bossPostingUrl(chat.url);
+  const list = (job || expected) && located.jobId ? P.bossPostingUrl(`https://www.zhipin.com/job_detail/${located.jobId}.html`) : '';
+  if ((card && list && card !== list) || (expected && (card || list) !== expected)) {
+    throw new Error('当前对话的原职位链接无法核对');
+  }
+  const exact = expected && (card === expected || (located.selected && list === expected));
+  if (!exact && job && P.jobKey(chat.job) !== P.jobKey(job)) {
+    throw new Error('打开的 Boss 对话岗位与记录不一致，请先核对原职位');
+  }
+  return { ...chat, url:card || list };
 }
 
 // 回复一个对话。plan: {name, company, hrMsg, text, resumeFile, force, rehearse}
@@ -223,7 +253,7 @@ async function reply(scripts, plan) {
   if (plan.resumeFile) {
     const r = await sendResume(scripts, plan.resumeFile);
     if (r !== 'RESUME_SENT') {
-      // 兜底（菲菲 11-16 要求）：不能让 HR 只收到一句话。文字发出了、简历没发成，就补一句个人主页
+      // 兜底：不能让 HR 只收到一句话。文字发出了、简历没发成，就补一句个人主页
       if (steps.includes('text') && plan.fallback !== false) {
         try { if (await evalJs(buildText(scripts, HOMEPAGE_LINE)) === 'SENT') steps.push('homepage'); } catch (_) {}
       }
@@ -260,14 +290,14 @@ async function greet(scripts, { jobId, text, rehearse }) {
   await ensureChrome();
   const url = await cdp('goto', `https://www.zhipin.com/job_detail/${jobId}.html`);
   if (L.BOSS_LOGIN_RE.test(url)) throw new Error('Boss 跳到了登录或安全验证页');
-  if (!url.includes(jobId)) throw new Error(`职位页打不开，跳到了 ${url}（可能已下线）`);
+  if (!jobPageMatches(url,jobId)) throw new Error('打开的页面不是原职位，已停止沟通');
   await new Promise(r => setTimeout(r, 4000 + Math.random() * 4000));
   if (rehearse) return { ok: true, rehearse: true, steps: [`将在 ${url} 点「立即沟通」，再到聊天页发：${text}`] };
   // 先取聊天页地址（按钮上的 redirect-url），再点。有的岗位点完页面直接跳走，点击那段 JS 会报「target navigated」（2026-11-16 三十三网络），这时招呼语已经发出
   if ((await evalJs(`/职位已关闭|停止招聘/.test(document.body.innerText) ? 'CLOSED' : ''`)) === 'CLOSED') return { ok: false, closed: true, error: '这个职位已经关闭了，投不了' };
-  const pre = await evalJs(`(document.querySelector('a.btn-startchat')?.getAttribute('redirect-url') || '').split('&securityId')[0]`);
+  const pre = await evalJs(onJobPage(jobId,`[...document.querySelectorAll('a.btn-startchat')].find(e=>e.offsetParent && /立即沟通|继续沟通/.test(e.innerText))?.getAttribute('redirect-url')?.split('&securityId')[0] || ''`));
   let c;
-  try { c = await evalJs(scripts.greetClick); }
+  try { c = await evalJs(onJobPage(jobId,scripts.greetClick)); }
   catch (e) {
     if (!/navigated|closed/.test(e.message) || !pre.startsWith('/web/geek/chat')) throw e;
     c = 'CHAT ' + pre;
@@ -281,4 +311,4 @@ async function greet(scripts, { jobId, text, rehearse }) {
   return { ok: true };
 }
 
-module.exports = { cdp, gotoChat, evalJs, listJobId, buildLocate, buildReadOpen, loadScripts, buildOpen, buildText, buildResume, buildGreet, precheck, parseMsgs, chromeUp, ensureChrome, readChat, readCurrentChat, checkChatPosition, reply, greet, sendResume, resendResume, HOMEPAGE_LINE, CDP_PORT };
+module.exports = { cdp, gotoChat, evalJs, listJobId, buildLocate, buildReadOpen, loadScripts, messageListScript, readMessageList, buildOpen, buildText, buildResume, buildGreet, jobPageMatches, onJobPage, precheck, parseMsgs, chromeUp, ensureChrome, readChat, readCurrentChat, checkChatPosition, reply, greet, sendResume, resendResume, HOMEPAGE_LINE, CDP_PORT };

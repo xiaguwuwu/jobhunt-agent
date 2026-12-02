@@ -157,7 +157,7 @@ async function lark(args, opts = {}) {
   return { ...r, json };
 }
 
-// 机器人私信菲菲
+// 机器人私信用户
 async function notifyFeishu(text) {
   if (process.env.JOBHUNT_NO_FEISHU) { log(`[不发飞书] ${text.replace(/\n/g, ' / ')}`); return { ok: true, skipped: true }; }
   const r = await lark(['--profile', FEISHU.botProfile, 'im', '+messages-send', '--as', 'bot', '--chat-id', FEISHU.chatId, '--text', text]);

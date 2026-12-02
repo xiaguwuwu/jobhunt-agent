@@ -310,7 +310,7 @@ dialog::backdrop{background:color-mix(in srgb,var(--fg) 30%,transparent);backdro
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; object-src 'none'; base-uri 'self'"></head>
 <body>
 <aside class="side" id="side">
-  <a class="brandrow" href="#/home"><span class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M14.6 6.2c.4-2.9 2.9-4.3 4.3-3.3-1.4.5-2 1.9-1.5 3.3z"/><ellipse cx="16" cy="18" rx="10.5" ry="11.5"/><circle class="b-eye" cx="12.3" cy="15.6" r="2.1"/><circle class="b-eye" cx="19.7" cy="15.6" r="2.1"/><path class="b-beak" d="M14.1 19.6h3.8l-1.9 2.5z"/></svg></span>求职控制台</a>
+  <a class="brandrow" href="#/agent"><span class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M14.6 6.2c.4-2.9 2.9-4.3 4.3-3.3-1.4.5-2 1.9-1.5 3.3z"/><ellipse cx="16" cy="18" rx="10.5" ry="11.5"/><circle class="b-eye" cx="12.3" cy="15.6" r="2.1"/><circle class="b-eye" cx="19.7" cy="15.6" r="2.1"/><path class="b-beak" d="M14.1 19.6h3.8l-1.9 2.5z"/></svg></span>求职控制台</a>
   <button class="gsearch" id="searchOpen"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>搜索全部对话</span><kbd>Ctrl K</kbd></button>
   <a class="nv" href="#/home" data-r="home"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>今天<b id="n-home"></b></a>
   <div class="grp">消息</div>
@@ -330,7 +330,7 @@ dialog::backdrop{background:color-mix(in srgb,var(--fg) 30%,transparent);backdro
   <div class="foot">
     <a class="health" id="health" href="#/status"><i></i><span>读取中…</span></a>
     <button class="btn" id="refresh" title="重新读状态，并去 Boss 核对你自己回过的"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.6-6.4M21 4v5h-5"/></svg>刷新并核对</button>
-    <a class="btn ghost" href="../" target="_blank" rel="noopener">返回产品介绍</a>
+    <a class="btn ghost" href="../">返回产品介绍</a>
     <span class="stamp" id="stamp"></span>
   </div>
 </aside>
@@ -355,7 +355,7 @@ dialog::backdrop{background:color-mix(in srgb,var(--fg) 30%,transparent);backdro
 </form></dialog>
 <div class="toasts" id="toasts"></div>
 
-<script src="./sample.js"></script>
+<script src="./sample.js?v=2"></script>
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
@@ -404,7 +404,17 @@ function ask({ k = '确认', title, to = '', msg = '', attach = '', ok = '确认
   const btn = $('#dlg-ok'); btn.textContent = ok; btn.className = 'btn ' + (danger ? 'danger' : 'solid');
   d.returnValue = '';
   d.showModal(); btn.focus();
-  return new Promise(r => d.addEventListener('close', () => r(d.returnValue === 'yes'), { once: true }));
+  return new Promise(resolve => {
+    const form = d.querySelector('form');
+    const finish = value => {
+      form.onsubmit = null;
+      d.oncancel = null;
+      d.close(value);
+      resolve(value === 'yes');
+    };
+    form.onsubmit = event => { event.preventDefault(); finish(event.submitter?.value || 'no'); };
+    d.oncancel = event => { event.preventDefault(); finish('no'); };
+  });
 }
 
 async function api(method, url, body) {
@@ -537,7 +547,7 @@ $('#repairForm').onsubmit = async e => {
     error.hidden = false;
   } finally { submit.disabled = cancel.disabled = false; }
 };
-const banners = () => [S.rehearse ? '<div class="banner">网页演示 · 虚构数据，刷新页面即可重置。</div>' : '',
+const banners = () => [S.rehearse ? '<div class="banner">网页演示 · 使用虚构数据，无需登录。刷新页面可从头再试。</div>' : '',
   S.queue.length ? `<div class="banner">${S.queue.map(q => `${esc(q.label)}：${q.state === 'running' ? '正在执行' : '排队中'}${q.note ? '，' + esc(q.note) : ''}`).join('<br>')}</div>` : ''].join('');
 const ph = (title, hint = '', tools = '') => `<div class="ph"><h1>${title}</h1>${hint ? `<span class="hint">${hint}</span>` : ''}${tools ? `<span class="tools">${tools}</span>` : ''}</div>`;
 
@@ -1250,6 +1260,6 @@ ensureData();
 load().then(() => ensureData());
 setInterval(async () => { if (!document.hidden && !document.activeElement.matches('textarea, input, select') && !$('#dlg').open && !$('#searchDlg').open && !$('#repairDlg').open && !$('#localDlg').open) { await load(); await ensureData(false, false, true); } }, 30000);
 </script>
-<script src="./agent-ui.js"></script>
+<script src="./agent-ui.js?v=2"></script>
 </body>
 </html>

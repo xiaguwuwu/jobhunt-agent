@@ -38,4 +38,12 @@ tool('list_interview_reviews','查看需要使用者到工作台核对的面试�
     ...safe('company','job','start','reason')(r),candidates:r.candidates.map(application),
   }));
 });
+tool('get_setup_status','检查求职工作台是否已准备好简历、模型和邮箱。只返回状态，不读取密钥或简历内容。',{},async () => {
+  const { sample, profile, account, modelConfigured, searchConfigured, inbox } = await read('/api/agent');
+  return {
+    sample:sample === true, resumeReady:Boolean(profile?.resume), profileReady:Boolean(profile?.direction && profile?.facts),
+    mailboxReady:Boolean(account), modelReady:modelConfigured === true, searchReady:searchConfigured === true,
+    bossUpdates:inbox?.boss?.length || 0, mailUpdates:inbox?.mail?.length || 0,
+  };
+});
 await server.connect(new StdioServerTransport());

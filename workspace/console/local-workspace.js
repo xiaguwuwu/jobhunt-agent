@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const { createHash, randomUUID } = require('node:crypto');
 const L = require('./lib.js');
 const P = require('./position.js');
+const { roomUrl } = require('./meeting-link.js');
+const { conflictsFor, sameAppointment, calendarIssues } = require('./calendar-conflicts.js');
 const { withLocalWrite } = require('./write-lock.js');
 const { createCSVStore } = require('../dashboard/csv-store.js');
 
@@ -107,11 +109,25 @@ sources = () => process.env.JOBHUNT_AGENT_ISOLATED === '1' ? { rows:[],events:[]
     const active = rows.filter(r => !r.archivedAt);
     const all = events.map(e => {
       const r = active.find(r => r.id === e.rowId);
-      return { ...e, link: safeLink(e.link), meet: safeLink(e.meet), row: r ? { id:r.id, company:r.company, job:r.job, status:r.status } : null };
+      const imported = e.source === '飞书导入' && !e.meetingVerified && !Object.hasOwn(e.edits || {},'meet');
+      return { ...e, link:safeLink(e.link), meet:imported ? '' : roomUrl(e.meet), invitationUrl:safeLink(e.invitationUrl),
+        row: r ? { id:r.id, company:r.company, job:r.job, status:r.status } : null };
     });
     return { events: all.filter(e => !e.archivedAt).sort((a,b) => a.start.localeCompare(b.start)),
-      archived: all.filter(e => e.archivedAt), applications: active.map(r => ({ id:r.id, company:r.company, job:r.job, city:r.city, url:safeLink(r.url) })),
+      issues:calendarIssues(all), pending:Object.values(s.calendarPending || {}).filter(x=>x.event.start >= L.localIso().slice(0,16).replace('T',' ')),
+      archived: all.filter(e => e.archivedAt && !e.remoteDeleted), applications: active.map(r => ({ id:r.id, company:r.company, job:r.job, city:r.city, url:safeLink(r.url) })),
       err, at:Date.now() };
+  }
+  function hold(s,id,event,withEvents,reason = '与已有日程重叠') {
+    s.calendarPending ||= {};
+    const pending = { id, event, with:withEvents, reason };
+    const changed = JSON.stringify(s.calendarPending[id]) !== JSON.stringify(pending);
+    if (changed) { s.calendarPending[id] = pending; save(s); }
+    return { conflict:true, changed, pending };
+  }
+  function deferInterview(input,event,busy) {
+    const id = key('interview',JSON.stringify([appKey({ ...input,name:input.hr }),event.start]));
+    return lock(()=>hold(load(),id,event,busy));
   }
   function mutate(type, input) {
     return lock(() => {
@@ -119,6 +135,8 @@ sources = () => process.env.JOBHUNT_AGENT_ISOLATED === '1' ? { rows:[],events:[]
       const items = all[type], existing = items.find(x => x.id === input.id);
       if ((input.id || input.kind !== 'save') && !existing) fail('这条记录已变化，请刷新页面', 404);
       const prior = s[type].find(x => x.id === input.id);
+      if (existing?.remoteDeleted) fail('这条日程已从飞书删除', 404);
+      if (type === 'events' && input.localOnly && existing?.externalId && !existing.archivedAt) fail('这条日程已关联飞书，请刷新', 409);
       let updated;
       if (input.kind === 'remove' || input.kind === 'restore') {
         updated = { ...(prior || existing), archivedAt: input.kind === 'remove' ? L.localIso() : '' };
@@ -128,12 +146,31 @@ sources = () => process.env.JOBHUNT_AGENT_ISOLATED === '1' ? { rows:[],events:[]
           fail('该职位链接已有记录，请在投递表或回收站中打开它', 409);
         }
         if (existing?.archivedAt) fail('请先从回收站恢复这条记录', 409);
+        if (type === 'events' && (!existing || existing.start !== fields.start || existing.end !== fields.end)) {
+          const event = { ...fields, id:existing?.id, externalId:existing?.externalId };
+          const conflict = conflictsFor(event, [...items,...(input.busy || [])])[0];
+          if (conflict) fail(`与「${conflict.title}」${conflict.start}${conflict.end ? ' 至 ' + conflict.end : ''} 重叠，请先核对`,409);
+          if (items.some(e=>e.id !== event.id && sameAppointment(event,e) && !e.archivedAt)) fail('日历已有这场日程',409);
+        }
         const edits = Object.fromEntries(Object.entries(fields).filter(([k, v]) => existing?.[k] !== v));
         updated = { ...(prior || existing || { id:randomUUID(), source:'端内创建', rounds:[] }), ...fields, edits:{ ...prior?.edits, ...edits } };
       } else fail('未知操作');
       s[type] = [...s[type].filter(x => x.id !== updated.id), updated];
       save(s);
       return { ok:true, id:updated.id };
+    });
+  }
+  function applyFeishuChange(id, fields) {
+    return lock(() => {
+      const s = load();
+      const linked = combined(s).events.filter(e => e.externalId === id && !e.archivedAt);
+      if (!linked.length) return { id };
+      const changes = fields || { archivedAt:L.localIso(), remoteDeleted:true };
+      const ids = new Set(linked.map(e => e.id));
+      s.events = [...s.events.filter(e => !ids.has(e.id)),
+        ...linked.map(e => ({ ...e, ...changes, edits:fields ? { ...e.edits, ...fields } : e.edits }))];
+      save(s);
+      return { id:linked[0].id };
     });
   }
   function importFeishu(remoteRows, remoteEvents, { now = L.localIso() } = {}) {
@@ -162,8 +199,12 @@ sources = () => process.env.JOBHUNT_AGENT_ISOLATED === '1' ? { rows:[],events:[]
         const existing = all.events.find(x => x.externalId === e.id) || (matched.length === 1 ? matched[0] : null);
         const id = existing?.id || key('feishu-event', e.id);
         const prior = s.events.find(x => x.id === id);
-        if (prior?.externalId === e.id) continue;
-        const copy = { ...e, rowId, ...existing, ...prior, id, externalId:e.id, source:'飞书导入' };
+        if (prior?.externalId === e.id && !e.meetingVerified) continue;
+        const links = e.meetingVerified ? { meetingVerified:true, link:e.link,
+          meet:prior?.edits?.meet ?? (roomUrl(e.meet) || roomUrl(prior?.meetingVerified && prior.meet)),
+          invitationUrl:prior?.invitationUrl || e.invitationUrl } : {};
+        const copy = { ...e, rowId, ...existing, ...prior, ...links, id, externalId:e.id, source:'飞书导入' };
+        if (JSON.stringify(copy) === JSON.stringify(prior)) continue;
         s.events = [...s.events.filter(x => x.id !== id), copy];
         all.events = [...all.events.filter(x => x.id !== id), copy];
         events++;
@@ -173,17 +214,34 @@ sources = () => process.env.JOBHUNT_AGENT_ISOLATED === '1' ? { rows:[],events:[]
       return { ok:true, rows, events };
     });
   }
-  function recordInterview(input) {
+  function recordInterview(input, { busy = [], unavailable = '' } = {}) {
     return lock(() => {
       const s = load(), all = combined(s);
       const row = P.matchPosition(all.rows, { ...input, name:input.hr }).row;
       const start = date(input.start, true);
-      const title = `${input.company} 面试｜${input.job}`;
+      const title = input.title || `${input.company} 面试｜${input.job}`;
       const id = key('interview', JSON.stringify([appKey({ ...input, name:input.hr }), start]));
-      const prior = all.events.find(e => e.id === id || (row && e.rowId === row.id && e.start === start));
-      if (prior) return { id:prior.id, dup:prior.title, local:true, removed:!!prior.archivedAt };
-      s.events.push({ id, title, rowId:row?.id || '', start, end:input.end || '', place:input.place || '', desc:input.note || '',
-        meet:safeLink(input.link), source:input.source === 'gmail' ? '邮件' : 'Boss' });
+      const event = { id,title,rowId:row?.id || '',start,end:input.end || '',externalId:input.externalEventId,positionUrl:input.url || row?.url };
+      const prior = all.events.find(e => sameAppointment(event,e));
+      if (prior?.archivedAt) return { id:prior.id, dup:prior.title, local:true, removed:true };
+      if (prior && prior.start !== start) return hold(s,id,event,[prior],'原日程时间不同，请核对是否改期');
+      const meet = roomUrl(input.link);
+      const reference = { ...(input.externalEventId ? { externalId:input.externalEventId } : {}),
+        ...(input.calendarUrl ? { link:safeLink(input.calendarUrl) } : {}),
+        ...(input.sourceUrl ? { invitationUrl:safeLink(input.sourceUrl) } : {}) };
+      if (prior) {
+        const event = { ...prior, ...reference, ...(meet ? {meet,meetingVerified:true} : {}) };
+        if (s.calendarPending?.[id] || JSON.stringify(prior) !== JSON.stringify(event)) {
+          if (s.calendarPending) delete s.calendarPending[id];
+          s.events = [...s.events.filter(e => e.id !== prior.id), event]; save(s);
+        }
+        return { id:prior.id, dup:prior.title, local:true, externalId:event.externalId };
+      }
+      const collisions = conflictsFor(event,[...all.events,...busy]);
+      if (collisions.length || unavailable) return hold(s,id,event,collisions,unavailable || undefined);
+      if (s.calendarPending) delete s.calendarPending[id];
+      s.events.push({ id, title, rowId:row?.id || '', start, end:input.end || '', positionUrl:event.positionUrl, place:input.place || '', desc:input.note || '',
+        meet, meetingVerified:Boolean(meet), ...reference, source:input.source === 'gmail' ? '邮件' : 'Boss' });
       save(s);
       return { id, local:true };
     });
@@ -203,22 +261,32 @@ sources = () => process.env.JOBHUNT_AGENT_ISOLATED === '1' ? { rows:[],events:[]
         const end = input.end ? date(input.end, true) : '';
         if (end && end <= start) fail('结束时间须晚于开始时间');
         const title = row.company + ' ' + (input.round || '面试') + '｜' + row.job;
-        const already = all.events.find(e => e.rowId === row.id && e.start === start);
+        const incoming = { title,start,end,rowId:row.id,externalId:input.externalEventId,positionUrl:row.url };
+        const existingRemote = input.externalEventId && all.events.find(e=>e.externalId === input.externalEventId);
+        if (existingRemote && existingRemote.start !== start) return hold(s,input.id,incoming,[existingRemote],'原日程时间不同，请核对是否改期');
+        const already = all.events.find(e => sameAppointment(incoming,e) && e.rowId === row.id);
         const mirrored = all.events.find(e => input.externalEventId &&
           e.externalId === input.externalEventId && !e.rowId && e.start === start);
         const current = already || mirrored;
+        if (!current) {
+          const collisions = conflictsFor(incoming,[...all.events,...(input.busy || [])]);
+          if (collisions.length || input.unavailable) return hold(s,input.id,incoming,collisions,input.unavailable || undefined);
+        }
         const id = current?.id || key('mail-interview', JSON.stringify([row.id, start]));
-        if (!current || mirrored) {
-          const event = { ...(current || { id, title, start, end, place:clean(input.place), meet:safeLink(input.link),
-            desc:clean(input.sourceUrl, 1500), source:'邮件' }), rowId:row.id };
+        const meet = roomUrl(input.link);
+        if (!current || mirrored || (!current.archivedAt && meet && !roomUrl(current.meet))) {
+          const event = { ...(current || { id, title, start, end, place:clean(input.place), source:'邮件' }),
+            ...(meet ? { meet, meetingVerified:true } : {}), ...(input.sourceUrl ? { invitationUrl:safeLink(input.sourceUrl) } : {}), rowId:row.id };
           s.events = [...s.events.filter(e => e.id !== id), event];
         }
         const previous = s.rows.find(r => r.id === row.id) || row;
         const note = '面试已登记 · ' + start;
         s.rows = [...s.rows.filter(r => r.id !== row.id), { ...previous, lastInterview:note }];
         s.interviewMail[input.id] = { state:'done', at:L.localIso(), rowId:row.id, eventId:id, start,
+          ...(!current && input.automatic ? { autoAdded:true } : {}),
           ...(current?.archivedAt ? { removed:true } : {}) };
       }
+      if (s.calendarPending) delete s.calendarPending[input.id];
       save(s);
       return s.interviewMail[input.id];
     });
@@ -237,7 +305,7 @@ sources = () => process.env.JOBHUNT_AGENT_ISOLATED === '1' ? { rows:[],events:[]
       return id;
     });
   }
-  return { table, calendar, mutate, importFeishu, recordInterview, mailReviews, applyMailInterview, recordMailApplication };
+  return { table, calendar, mutate, applyFeishuChange, importFeishu, recordInterview, deferInterview, mailReviews, applyMailInterview, recordMailApplication };
 }
 function applicationFields(b) {
   const company = clean(b.company), job = clean(b.job), url = safeLink(clean(b.url, 1500));
@@ -252,8 +320,8 @@ function eventFields(b, rows, prior) {
   if (rowId && !rows.some(r => r.id === rowId && (!r.archivedAt || r.id === prior?.rowId))) fail('关联的岗位已移到回收站');
   const start = date(b.start, true), end = b.end ? date(b.end, true) : '';
   if (end && end <= start) fail('结束时间须晚于开始时间');
-  const meet = safeLink(clean(b.meet, 1500));
-  if (b.meet && !meet) fail('会议链接须为有效的 http 或 https 地址');
+  const meet = roomUrl(clean(b.meet, 1500));
+  if (b.meet && !meet) fail('请填写招聘方提供的 HTTPS 入会链接');
   return { title, rowId, start, end, place:clean(b.place), desc:clean(b.desc, 4000), meet };
 }
 

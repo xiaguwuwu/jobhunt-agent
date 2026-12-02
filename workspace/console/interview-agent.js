@@ -31,7 +31,7 @@ function time(value) {
   try { return parseStart(value).getTime(); } catch (_) { return NaN; }
 }
 function createInterviewAgent({ workspace, mails, now = () => new Date() }) {
-  function scan({ apply = true } = {}) {
+  function scan({ apply = true, availability = {} } = {}) {
     const rows = workspace.table().rows;
     const done = workspace.mailReviews();
     const pending = [], committed = [];
@@ -44,8 +44,9 @@ function createInterviewAgent({ workspace, mails, now = () => new Date() }) {
       if (exact && Number.isFinite(date)) {
         ready++;
         if (!apply) continue;
-        const result = commit(mail,start,'save',rows => choices(rows, mail).exact);
-        if (!result.duplicate) committed.push(result);
+        const result = commit(mail,start,'save',rows => choices(rows, mail).exact,{ ...availability, automatic:true });
+        if (result.conflict) pending.push({ id:mail.id,company:mail.company,job:mail.job,start,reason:result.pending.reason,candidates:[] });
+        else if (!result.duplicate) committed.push(result);
       } else pending.push({
         id:mail.id, company:mail.company, job:mail.job, subject:mail.subject, sourceUrl:mail.url, start,
         reason:(!exact ? '需要核对岗位' : '') + (!start || !Number.isFinite(date) ? (exact ? '' : '，') + '需要确认时间' : ''),
@@ -54,13 +55,13 @@ function createInterviewAgent({ workspace, mails, now = () => new Date() }) {
     }
     return { pending, committed, ready, history:Object.values(workspace.mailReviews()).filter(x => x.state === 'done').length };
   }
-  function commit(mail, start, kind, select) {
+  function commit(mail, start, kind, select, availability = {}) {
     const end = shanghaiLocal(mail.interviewEndAt || '').replace('T',' ');
     return workspace.applyMailInterview({ kind, id:mail.id, start, end:time(end) > time(start) ? end : '',
       place:mail.interviewPlace, link:mail.meetingLink, round:mail.interviewRound,
-      sourceUrl:mail.url, externalEventId:mail.calendarEventId }, select);
+      sourceUrl:mail.url, externalEventId:mail.calendarEventId, ...availability }, select);
   }
-  function resolve(input) {
+  function resolve(input, availability = {}) {
     const result = scan({ apply:false });
     const task = result.pending.find(m => m.id === input.id);
     const mail = task && mails().find(m => m.id === input.id);
@@ -70,7 +71,7 @@ function createInterviewAgent({ workspace, mails, now = () => new Date() }) {
     if (input.kind !== 'save' || !(time(start) >= +now()) || (task.start && Number.isFinite(time(task.start)) && start !== task.start)) {
       throw Object.assign(new Error('请根据邮件核对未来的面试时间'), { httpStatus:400 });
     }
-    return commit(mail,start,'save',rows => choices(rows,mail).candidates.find(r => r.id === input.rowId));
+    return commit(mail,start,'save',rows => choices(rows,mail).candidates.find(r => r.id === input.rowId),availability);
   }
   return { scan, resolve };
 }

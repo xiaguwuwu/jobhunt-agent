@@ -55,14 +55,14 @@ const statusFile = () => path.join(L.stateDir(),'agent-email-batch.json');
 const direction = value => String(value || '').trim().slice(0,160);
 const sentOrUncertain = job => ['sent','sending','uncertain'].includes(job.status);
 const fingerprint = content => createHash('sha256').update(content).digest('hex');
-function resume(pathText) {
+function resume(pathText, originalName) {
   const file = String(pathText || '').trim();
   if (!path.isAbsolute(file) || path.extname(file).toLowerCase() !== '.pdf') throw new Error('请选择本机简历 PDF 的完整路径');
   const info = fs.statSync(file);
   if (!info.isFile() || info.size > 10 * 1024 * 1024) throw new Error('简历 PDF 必须小于 10 MB');
   const content = fs.readFileSync(file);
   if (!content.subarray(0,5).equals(Buffer.from('%PDF-'))) throw new Error('请选择有效的 PDF 简历');
-  return { filename:path.basename(file), content, contentType:'application/pdf' };
+  return { filename:originalName || path.basename(file), content, contentType:'application/pdf' };
 }
 function createEmailApply({ workspace, sample = false, searchWeb = search, read = readPublic, generate = chatJSON,
   load = () => L.readJSON(statusFile(),null), save = state => L.writeJSONAtomic(statusFile(),state), account = mailbox.config,
@@ -82,7 +82,7 @@ function createEmailApply({ workspace, sample = false, searchWeb = search, read 
       const c = sample ? { email:'candidate@example.test' } : account();
       if (!c) throw new Error('请先连接自己的邮箱');
       const file = sample ? '' : profile?.resume;
-      const attachment = sample ? { filename:'样例简历.pdf' } : resume(file);
+      const attachment = sample ? { filename:'样例简历.pdf' } : resume(file,profile?.resumeName);
       const prior = load();
       const history = [...new Set([...(prior?.history || []),...(prior?.jobs || []).filter(sentOrUncertain).map(j=>j.url)])];
       for (const job of prior?.jobs || []) if (job.status === 'sent') workspace.recordMailApplication(job,job.receipt);
@@ -133,7 +133,7 @@ function createEmailApply({ workspace, sample = false, searchWeb = search, read 
         const selected = new Set(Array.isArray(input.selected) ? input.selected : []);
         const todo = x.jobs.filter(j => j.status === 'ready' && selected.has(j.id)).slice(0,10);
         if (!todo.length) throw new Error('请选择尚未发送的岗位');
-        const attachment = sample ? null : resume(x.file);
+        const attachment = sample ? null : resume(x.file,x.resumeName);
         if (attachment && fingerprint(attachment.content) !== x.resumeHash) throw new Error('简历已变化，请重新预览后再发送');
         const sender = sample ? null : transport(c);
         if (sender) await sender.verify();

@@ -1,7 +1,7 @@
 const key = value => String(value || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
 function bossPosition(raw) {
-  const value = String(raw || '').trim();
+  const value = String(raw || '').trim().replace(/\s+查看职位$/,'');
   const parts = value.match(/^(.+?)\s+(\d+(?:\.\d+)?\s*[-–—]\s*\d+(?:\.\d+)?\s*K(?:\s*[·×x*]\s*\d+\s*薪)?|面议)(?:\s+.*)?$/i);
   return parts ? { job: parts[1].trim(), chatSalary: parts[2] } : { job: value, chatSalary: '' };
 }

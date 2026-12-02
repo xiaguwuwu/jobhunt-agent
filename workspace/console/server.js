@@ -4,8 +4,8 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const AGENT_SAMPLE = process.argv.includes('--agent-sample');
-const isolated = AGENT_SAMPLE || process.argv.includes('--agent-local');
+const AGENT_SAMPLE = process.argv.includes('--agent-sample') || process.argv.includes('--rehearse');
+const isolated = true;
 if (isolated) {
   const base = process.env.LOCALAPPDATA || require('node:os').homedir();
   process.env.JOBHUNT_STATE_DIR = process.env.JOBHUNT_AGENT_DATA || path.join(base,'JobHuntBot Agent');
@@ -39,10 +39,10 @@ function sendJSON(res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
 }
-function readBody(req) {
+function readBody(req, limit = 2e5) {
   return new Promise((resolve, reject) => {
     const chunks = []; let bytes = 0;
-    req.on('data', c => { bytes += c.length; if (bytes > 2e5) { reject(problem(413, '请求太大')); req.destroy(); } else chunks.push(c); });
+    req.on('data', c => { bytes += c.length; if (bytes > limit) { reject(problem(413, '请求太大')); } else chunks.push(c); });
     req.on('end', () => { try { const b = JSON.parse(Buffer.concat(chunks).toString('utf8')); if (!b || typeof b !== 'object' || Array.isArray(b)) throw 0; resolve(b); } catch (_) { reject(problem(400, '请求不是 JSON 对象')); } });
     req.on('error', reject);
   });
@@ -103,7 +103,7 @@ function decide(body) {
   const d = findDecision(body.id);
   const kind = body.kind;
   if (kind === 'self') {
-    L.updateConsoleState(s => { s.resolved[d.id] = { at: L.localIso(), how: '菲菲自己处理' }; });
+    L.updateConsoleState(s => { s.resolved[d.id] = { at: L.localIso(), how: '用户自己处理' }; });
     if (body.rule) D.addPolicyRule(body.rule);
     return { ok: true, done: true };
   }
@@ -123,7 +123,7 @@ function decide(body) {
     if (r.steps.length || r.pending) {
       const action = kind === 'reject' ? 'rejected' : r.steps.includes('resume') ? 'resume_sent' : r.pending ? 'resume_pending' : 'replied';
       L.appendAction({ time: L.localIso(), synced: false, name: d.name, company: d.company, job: d.job, url: r.chat?.url || d.url, category: d.category, action,
-        hr_msg: d.hr_msg, sent: sentText, reason: `菲菲在控制台决定${r.ok ? '' : '。' + r.error}`, suggest: '', source: 'console', ...(closing ? { closing } : {}) });
+        hr_msg: d.hr_msg, sent: sentText, reason: `用户在控制台决定${r.ok ? '' : '。' + r.error}`, suggest: '', source: 'console', ...(closing ? { closing } : {}) });
     }
     if (r.ok) {
       L.updateConsoleState(s => { s.resolved[d.id] = { at: L.localIso(), how: kind }; });
@@ -211,9 +211,9 @@ function searchBoss(query) {
   for (const a of actions.reverse()) {
     const key = getThread(a);
     if (hits.has(key)) continue;
-    const text = P.key([a.company, a.name, a.job, a.hr_msg, a.sent].join(' '));
+    const text = P.key([a.company, a.name, a.job, a.hr_msg, a.sent, a.preview].join(' '));
     if (terms.every(term => text.includes(term))) hits.set(key, { kind: 'history', id: D.decisionId(a), label: 'Boss · 对话记录',
-      company: a.company, name: a.name, job: D.bossPosition(a.job).job, text: a.hr_msg || a.sent || '', time: a.time });
+      company: a.company, name: a.name, job: D.bossPosition(a.job).job, text: a.hr_msg || a.sent || a.preview || '', time: a.time });
     if (hits.size >= 30) break;
   }
   return [...hits.values()];
@@ -315,9 +315,11 @@ async function repairMailCalendar(body, add = require('./calendar.js').addInterv
   if (REHEARSE) return { ok: true, rehearse: true };
   calendarRepairs.add(item.id);
   try {
-    const result = start ? await add({ company: item.company, job: item.job, start: body.start, source: 'gmail',
+    const result = start ? await add({ company: item.company, job: item.job, start: body.start, end:item.end, link:item.link, sourceUrl:item.url, source:'gmail',
       note: item.url ? `原邮件：${item.url}` : '' }) : {};
+    if (result.conflict) return { ok:true, message:'日程待核对，详情见日历' };
     if (start && !result.id && !result.dup) throw problem(502, '工作台未能保存日程，可以重试');
+    if (result.mirrorError) return { ok:true, message:'端内已保存，飞书日历未核验成功，可重试' };
     L.updateConsoleState(s => {
       s.mailCalendarHandled = { ...(s.mailCalendarHandled || {}), [item.id]: {
         version: item.version, at: L.localIso(), how: body.kind, start: body.start || '', eventId: result.id || '',
@@ -331,17 +333,52 @@ async function state() {
   const st = L.loadConsoleState();
   const actions = L.readActions();
   const status = await ST.computeStatus({ state: st, actions });
+  const calendar = await calendarWithIssues();
   const dec = D.decisions({ actions, state: st });
   const withNeed = d => ({ ...d, need: I.legacyNeed(d) });
   return {
     rehearse: REHEARSE, feishuImport:process.env.JOBHUNT_LOCAL_ONLY !== '1', status, tableRevision: st.sync.tableRevision || '', decisions: dec.recent.map(withNeed), older: dec.older.map(withNeed), held: D.heldJobs(st), mails: G.recentMails({ state:st, optionsHandled:W.mailReviews(), agentOwnsCalendar:st.agentAuto === true }),
     activity: D.activity(actions, 40, st), resumes: D.RESUMES, columns: D.bossColumns({ actions, state: st }), closings: V.closings(), policyRules: D.policyRules(),
-    agentPending:agent.pendingCount(),
+    agentPending:agent.pendingCount(), calendarPending:calendar.pending.length + calendar.issues.length,
     queue: [...jobs.values()].filter(j => j.state === 'queued' || j.state === 'running').map(j => ({ id: j.id, label: j.label, state: j.state, note: j.note })),
   };
 }
 
-// 投递表写了面试时间、日历里没有：加进飞书日历（菲菲在弹窗里确认后才调）
+async function calendarWithIssues(fresh) {
+  const local = W.calendar();
+  if (process.env.JOBHUNT_LOCAL_ONLY === '1') return local;
+  const remote = await V.events({ fresh });
+  const { calendarIssues, conflictsFor } = require('./calendar-conflicts.js');
+  const events = [...local.events,...(remote.busy || [])];
+  const pending = local.pending.map(item => {
+    if (remote.err || item.reason !== '与已有日程重叠') return item;
+    const withEvents = conflictsFor(item.event,events);
+    return { ...item, with:withEvents, reason:withEvents.length ? item.reason : '原时间冲突已解除，等待重新核对邀请' };
+  });
+  return { ...local, pending, issues:calendarIssues(events), feishuConnected:true, feishuEditable:remote.err ? [] : remote.editable,
+    availabilityError:remote.err || '' };
+}
+
+async function changeLocalEvent(body) {
+  if (process.env.JOBHUNT_LOCAL_ONLY === '1') return W.mutate('events',body);
+  const prior = W.calendar().events.find(e=>e.id === body.id);
+  if (prior?.externalId) throw problem(409,'这条日程已关联飞书，请使用飞书日程的操作');
+  const start = String(body.start || '').replace('T',' '), end = String(body.end || '').replace('T',' ');
+  if (body.kind !== 'save' || (prior?.start === start && prior.end === end)) return W.mutate('events',body);
+  const C = require('./calendar.js');
+  return C.withCalendarWrite(async () => {
+    const t = C.parseStart(start);
+    const { busy } = await C.readAgenda(t,end ? C.parseStart(end) : new Date(+t+3600000));
+    return W.mutate('events',{ ...body,busy, localOnly:true });
+  });
+}
+
+function feishuCalendar() {
+  if (process.env.JOBHUNT_LOCAL_ONLY === '1') throw problem(409,'当前工作台仅使用本机日历');
+  return require('./calendar.js');
+}
+
+// 投递表写了面试时间、日历里没有：加进飞书日历（用户在弹窗里确认后才调）
 async function addToCalendar(body) {
   const cal = await V.calendar();
   const m = cal.missing.find(x => x.id === body.id && x.round === body.round);
@@ -397,9 +434,15 @@ const routes = {
   'POST /api/status/mail-calendar': b => repairMailCalendar(b),
   'POST /api/refresh': () => { ST.resetLarkCache(); return reconcile(); },
   'GET /api/table': () => W.table(),
-  'GET /api/calendar': () => W.calendar(),
+  'GET /api/calendar': (_, url) => calendarWithIssues(url.searchParams.has('fresh')),
+  'GET /api/calendar/feishu-event': (_, url) => feishuCalendar().feishuEvent(url.searchParams.get('id')),
+  'POST /api/calendar/feishu-event': async b => {
+    const result = await feishuCalendar().changeFeishuEvent(b,W);
+    await V.events({ fresh:true });
+    return result;
+  },
   'POST /api/workspace/application': b => W.mutate('rows', b),
-  'POST /api/workspace/event': b => W.mutate('events', b),
+  'POST /api/workspace/event': b => changeLocalEvent(b),
   'POST /api/workspace/import-feishu': async () => {
     if (process.env.JOBHUNT_LOCAL_ONLY === '1') throw problem(409, '当前工作台仅使用本机记录');
     const [tb, cal] = await Promise.all([V.table({ fresh:true }), V.events({ fresh:true })]);
@@ -442,7 +485,7 @@ function createServer({ sample = REHEARSE, agentSample = AGENT_SAMPLE } = {}) {
         if (req.method === 'POST') {
           if (req.headers.origin && req.headers.origin !== 'http://' + host) throw problem(403, 'Cross-origin writes are not allowed');
           if (!/^application\/json/i.test(req.headers['content-type'] || '')) throw problem(415, 'Content-Type must be application/json');
-          body = await readBody(req);
+          body = await readBody(req,url.pathname === '/api/agent/resume' ? 12*1024*1024 : undefined);
         }
         return sendJSON(res, 200, await handlers[key](body, url));
       }

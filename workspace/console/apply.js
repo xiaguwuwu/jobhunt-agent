@@ -8,6 +8,7 @@ const path = require('node:path');
 const L = require('./lib.js');
 const B = require('./boss.js');
 const LLM = require('./llm.js');
+const { bossPostingUrl } = require('./position.js');
 const { withTableWrite } = require('./write-lock.js');
 const { createCSVStore } = require(path.join(L.DASHBOARD, 'csv-store.js'));
 
@@ -44,7 +45,7 @@ JSON.stringify([...document.querySelectorAll('.job-card-box')].map(c => ({
   city: (c.querySelector('.company-location')?.innerText || '').trim().split('·')[0],
   tags: [...c.querySelectorAll('.tag-list li')].map(x => x.innerText.trim()).join(' '),
 })).filter(x => x.id));`;
-// 推荐页（/web/geek/jobs 不带 query）：顶上是「推荐」和菲菲在 Boss 里设的求职期望（如「AI产品经理(上海)」），点一下换列表，不跳页（2026-11-17 实测）
+// 推荐页（/web/geek/jobs 不带 query）：顶上是「推荐」和用户在 Boss 里设的求职期望（如「AI产品经理(上海)」），点一下换列表，不跳页（2026-11-17 实测）
 const TABS_JS = `await new Promise(r => setTimeout(r, 4000));
 JSON.stringify([...document.querySelectorAll('a.expect-item')].map(e => e.innerText.trim()).filter(Boolean));`;
 const recoJs = label => `const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -58,7 +59,7 @@ if (LABEL !== '推荐') {
 for (let i = 0; i < 3; i++) { window.scrollTo(0, document.body.scrollHeight); await sleep(2000 + Math.random() * 1500); }
 ${SEARCH_JS.split(String.fromCharCode(10)).slice(1).join(String.fromCharCode(10))}`;
 const DETAIL_JS = `await new Promise(r => setTimeout(r, 15000 + Math.random() * 15000));
-const id = location.pathname.match(/job_detail\\/([^.]+)/)?.[1];
+const id = location.origin === 'https://www.zhipin.com' && location.pathname.match(/^\\/job_detail\\/([\\w-]+)\\.html$/)?.[1];
 if (!id) throw new Error('不是职位页：' + location.pathname);
 const body = document.body.innerText;
 JSON.stringify({ id,
@@ -101,8 +102,9 @@ async function run({ count, profile }) {
   for (let i = 0; i < 20 && L.lockAge(L.P.consoleLock) < 15; i++) await sleep(30000);
   const lock = path.join(L.stateDir(), 'apply.lock');
   const personal = process.env.JOBHUNT_AGENT_ISOLATED !== '1';
-  const local = personal ? [] : require('./local-workspace.js').workspace.table().rows;
-  const exclude = personal ? excludeList() : local.map(r => r.company);
+  const table = personal ? null : require('./local-workspace.js').workspace.table();
+  const appliedLinks = new Set(table ? [...table.rows,...table.archived].map(r=>bossPostingUrl(r.url)).filter(Boolean) : []);
+  const exclude = personal ? excludeList() : [];
   const exp = personal ? experience() : profile.facts;
   const rules = personal ? rulesText() : '只投适合这些真实经历和方向的岗位：' + profile.direction;
   const scripts = B.loadScripts();
@@ -112,7 +114,7 @@ async function run({ count, profile }) {
     fs.mkdirSync(L.stateDir(),{recursive:true});
     fs.writeFileSync(lock,L.localIso(),'utf8');
     await B.ensureChrome();
-    // 先从推荐页的求职期望里投（菲菲 2026-11-17：手机上推荐里就有很多能直接投的，不必搜索）；成都不在求职期望里，不够 3 个再搜成都补
+    // 先从推荐页的求职期望里投；成都不在求职期望里，不够 3 个再搜成都补
     await B.cdp('goto', 'https://www.zhipin.com/web/geek/jobs');
     const tabs = personal ? JSON.parse(await B.evalJs(TABS_JS)).filter(t => /产品/.test(t)) : [];
     const sources = personal ? [...tabs.map(t => ({ label: t, reco: t })), { label: '推荐', reco: '推荐' },
@@ -132,23 +134,24 @@ async function run({ count, profile }) {
           if (sent.length >= count || checked >= 40) break outer;
           if (seen.has(card.id)) continue; seen.add(card.id);
           const why = personal ? ruleSkip(card, [...exclude, ...sent.map(s => s.company)]) :
-            [...exclude,...sent.map(s=>s.company)].some(co=>norm(co) === norm(card.company));
+            appliedLinks.has('https://www.zhipin.com/job_detail/' + card.id + '.html');
           if (why) continue;
           if (personal && !quotaOk(card.city, sent)) continue;
           checked++;
           const u = await B.cdp('goto', `https://www.zhipin.com/job_detail/${card.id}.html`);
           if (L.BOSS_LOGIN_RE.test(u)) { stop = 'Boss 掉登录或要安全验证'; break outer; }
           // 职位页被跳到别处（11-17 旧流程遇到反复跳到空的聊天页，可能是轻度限流）：跳过；连续 3 次就停
-          if (!u.includes(card.id)) { if (++bounced >= 3) { stop = `职位页连续 ${bounced} 次被跳走（${u.replace('https://www.zhipin.com', '')}），可能被限流，先停`; break outer; } continue; }
-          bounced = 0;
+          if (!B.jobPageMatches(u,card.id)) { if (++bounced >= 3) { stop = '连续 3 次无法打开对应的原职位，先停'; break outer; } continue; }
           let info;
           try { info = JSON.parse(await B.evalJs(DETAIL_JS)); }
           catch (e) { if (/navigated|closed|不是职位页/.test(e.message) && ++bounced < 3) continue; stop = `职位页打不开：${e.message.slice(0, 60)}`; break outer; }
+          if (info.id !== card.id) { if (++bounced >= 3) { stop = '连续 3 次无法核对原职位，先停'; break outer; } continue; }
+          bounced = 0;
                     if (info.risk) { stop = 'Boss 提示环境异常 / 访问频繁'; break outer; }
           if (info.closed || info.button !== '立即沟通') continue;
           const item = { id: info.id, company: info.company || card.company, title: info.title || card.title, city: info.city || card.city, salary: info.salary, boss: info.boss, jd: info.jd };
           const k = maxK(info.salary);
-          if (personal && k !== null && k < 20) { if (held.length < 3) held.push({ ...item, sent: false, skip_reason: `薪资 ${info.salary}，明显低于上一份，待菲菲复核` }); continue; }
+          if (personal && k !== null && k < 20) { if (held.length < 3) held.push({ ...item, sent: false, skip_reason: `薪资 ${info.salary}，低于筛选条件，待用户复核` }); continue; }
           let d;
           try { d = await LLM.pickJob({ info: { 岗位: item.title, 公司: item.company, 薪资: item.salary, 城市: item.city, JD: item.jd.slice(0, 2000) }, rules, experience: exp }); }
           catch (e) { stop = `模型不可用：${e.message.slice(0, 80)}`; break outer; }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // DeepSeek：只做判断和写字，返回 JSON；结果一律过代码校验，不合格的降成「转给你」。
-// key 从环境变量 DEEPSEEK_API_KEY 读（菲菲自己设，不进仓库、不进日志）。规则见 ../CLAUDE.md「链路总览」。
+// key 从环境变量 DEEPSEEK_API_KEY 读（用户自己设，不进仓库、不进日志）。规则见 ../CLAUDE.md「链路总览」。
 // 用法：node console/llm.js --ping            试一次调用（不读 Boss）
 //       node console/llm.js --classify <file>  file 是 {"head","job","msgs":[...]}，打印判断结果
 const fs = require('node:fs');
@@ -11,9 +11,9 @@ const provider = require('./model-provider.js');
 const PROMPTS = path.join(__dirname, 'llm-prompts');
 const STATUS_FILE = () => path.join(L.stateDir(), 'llm-status.json');
 function apiKey() {
-  const { keyVariable } = provider.load();
-  const key = provider.secret(keyVariable);
-  if (!key) throw new Error('尚未设置 ' + keyVariable);
+  const config = provider.load();
+  const key = provider.keyFor(config);
+  if (!key) throw new Error('尚未设置 ' + config.keyVariable);
   return key;
 }
 function saveStatus(s) { try { L.writeJSONAtomic(STATUS_FILE(), { ...L.readJSON(STATUS_FILE(), {}), ...s }); } catch (_) {} }
@@ -50,7 +50,7 @@ const down = (o, why, { approve = false } = {}) => ({ ...o, action: 'escalate', 
   reason: approve ? `${o.reason || ''}（${why}，所以先给你看）` : `DeepSeek 结果没通过检查：${why}${o.reason ? '。它原本的理由：' + o.reason : ''}`,
   suggest: o.suggest || o.text || '' });
 const NEEDS = ['approve', 'judge', 'you'];
-// 拿不准时给菲菲的选项：每个都过同样的检查，不合格的丢掉
+// 拿不准时给用户的选项：每个都过同样的检查，不合格的丢掉
 function checkOptions(raw, closings) {
   if (!Array.isArray(raw)) return [];
   return raw.slice(0, 3).map(x => ({ label: str(x && x.label, 10), action: str(x && x.action, 20), text: str(x && x.text, 300), closing: str(x && x.closing, 20) }))

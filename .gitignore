@@ -8,3 +8,8 @@ agent-mailbox.json
 agent-profile.json
 model-provider.json
 chrome-boss/
+agent-notifications.json
+agent-email-batch.json
+interview-mail-*.json
+resumes/
+dist/

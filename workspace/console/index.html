@@ -197,6 +197,11 @@ select{width:auto;height:32px;padding:0 8px}
 .warnbox .r{display:flex;gap:10px;align-items:center;padding:5px 0;font-size:13.5px;border-top:1px dashed color-mix(in srgb,var(--warn) 30%,#fff)}
 .warnbox .r:first-of-type{border-top:none}
 .warnbox .r .btn{margin-left:auto;height:28px}
+.cal-issue{border-top:1px solid color-mix(in srgb,var(--warn) 25%,#fff);padding:8px 0}
+.cal-issue:first-of-type{border-top:0}
+.cal-issue-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;min-height:34px}
+.cal-actions{display:inline-flex;gap:5px}
+.cal-actions .btn{width:32px;padding:0;justify-content:center}
 /* 投递表 */
 .filters{display:flex;gap:6px;align-items:center;margin:16px 0 6px;flex-wrap:wrap}
 .filters input[type=text]{width:220px;height:32px}
@@ -449,7 +454,10 @@ function renderSide() {
   set('#n-mail', INBOX ? INBOX.mails.length : S.mails.filter(m => m.actionable).length); set('#n-held', S.held.length);
   if (typeof S.agentPending === 'number') set('#n-agent',S.agentPending,true);
   if (INBOX) set('#n-apply', INBOX.applications.length);
-  if (CAL) { const nowS = localDay(new Date()) + ' ' + new Date().toTimeString().slice(0, 5); set('#n-cal', CAL.events.filter(e => (e.end || e.start) >= nowS).length); }
+  const calendarWarnings = (CAL?.pending?.length ?? S.calendarPending ?? 0) + (CAL?.issues?.length || 0);
+  if (calendarWarnings) set('#n-cal',calendarWarnings,true);
+  else if (CAL) { const nowS = localDay(new Date()) + ' ' + new Date().toTimeString().slice(0, 5); set('#n-cal', CAL.events.filter(e => (e.end || e.start) >= nowS).length); }
+  else set('#n-cal',0);
   if (TABLE) set('#n-table', TABLE.rows.length);
   const h = $('#health');
   h.className = 'health ' + (bad.length ? 'bad' : warn.length ? 'warn' : '');
@@ -556,7 +564,7 @@ function searchRows() {
   const rows = [];
   const add = (kind, id, label, company, name, job, text, time) => rows.push({ kind, id, label, company: company || '', name: name || '', job: job || '', text: text || '', time: time || '' });
   [...S.decisions, ...S.older].forEach(x => add('boss', x.id, 'Boss · 待处理', x.company, x.name, x.job, [x.hr_msg, x.reason, x.suggest].join(' '), x.time));
-  S.columns.replied.forEach(x => add('replied', x.id, 'Boss · 已回复', x.company, x.name, x.job, [x.hr_msg, x.sent].join(' '), x.time));
+  S.columns.replied.forEach(x => add('replied', x.id, 'Boss · 已回复', x.company, x.name, x.job, [x.hr_msg, x.sent, x.preview].join(' '), x.time));
   S.columns.closed.forEach(x => add('closed', x.id, 'Boss · 已收尾', x.company, x.name, x.job, [x.hr_msg, x.sent].join(' '), x.time));
   (INBOX ? INBOX.mailHistory : S.mails).forEach(x => add('mail', x.id, x.actionable ? '邮件 · 待处理' : '邮件 · 历史', x.company, x.from || x.fromEmail, x.job || x.jobRaw, [x.subject, x.summary, x.snippet].join(' '), x.receivedAt || x.time));
   S.held.forEach(x => add('held', x.jobId, 'Boss · 待定岗位', x.company, '', x.title, [x.reason, x.notes].join(' '), x.date));
@@ -685,7 +693,7 @@ function heldCard(h) {
 function logRow(a) {
   const cls = /escalated|failed/.test(a.action) ? 'hot' : /replied|resume_sent/.test(a.action) ? 'ok' : '';
   return `<div class="log"><time>${esc(t5(a.time))}</time><span class="co">${esc(a.company)}<small>${esc(a.name)} · ${esc(a.by)}${a.synced ? '' : ' · 待同步'}${a.verifiedPosition ? ` · <a href="${esc(a.verifiedPosition.url)}" target="_blank" rel="noopener">${esc(a.verifiedPosition.salary)}（原职位）</a>` : ''}</small></span>
-    <span class="tx"><span class="tag ${cls}">${esc(a.label)}</span>${a.sent ? '发了：' + esc(a.sent) : esc(a.hr_msg)}</span></div>`;
+    <span class="tx"><span class="tag ${cls}">${esc(a.label)}</span>${a.sent ? (a.self ? '你回复：' : '发了：') + esc(a.sent) : a.preview ? '消息摘要：' + esc(a.preview) : esc(a.hr_msg)}</span></div>`;
 }
 
 const SRC = { boss: 'Boss', mail: 'Gmail', apply: '新投递' };
@@ -727,7 +735,8 @@ const applicationTabs = { active: '推进中', replied: '已回复', unlisted: '
 const applicationGroupState = new Map();
 const applicationListUrl = status => '#/apply/status/' + status;
 function applicationsPage(id, status) {
-  if (!INBOX) return ph('新投递', '近 7 天按方向分组') + '<div class="empty">正在整理投递记录…</div>';
+  const start = '<a class="btn solid" href="#/agent/apply">找岗与投递</a>';
+  if (!INBOX) return ph('新投递', '近 7 天按方向分组', start) + '<div class="empty">正在整理投递记录…</div>';
   const buckets = Object.keys(applicationTabs).map(key => [key, INBOX.applications.filter(x => applicationStatus(x) === key)]);
   const current = Object.hasOwn(applicationTabs, status) ? status : buckets.find(([, items]) => items.length)?.[0] || 'active';
   const visible = buckets.find(([key]) => key === current)[1];
@@ -748,7 +757,7 @@ function applicationsPage(id, status) {
     return `<details class="appgroup" data-application-group="${esc(key)}"${(applicationGroupState.get(key) ?? (index === 0)) ? ' open' : ''}>
       <summary class="group-h"><h2>${esc(family)}</h2><span>${items.length} 个</span><span class="appgroup-arrow" aria-hidden="true">⌄</span></summary>${items.map(row).join('')}</details>`;
   }).join('');
-  return ph('新投递', '近 7 天的投递记录') + tabs + (body || '<div class="empty">这个状态暂无投递。</div>');
+  return ph('新投递', '近 7 天的投递记录', start) + tabs + (body || '<div class="empty">这个状态暂无投递。</div>');
 }
 document.addEventListener('toggle', e => {
   if (e.target.isConnected && e.target.matches('details[data-application-group]')) applicationGroupState.set(e.target.dataset.applicationGroup, e.target.open);
@@ -783,7 +792,7 @@ function render() {
   v.innerHTML = banners() + page(sub, id);
 }
 const repliedRow = a => `<div class="log"><time>${esc(t5(a.time))}</time><span class="co">${esc(a.company)}<small>${esc(a.name)} · ${esc(a.job || '')}</small></span>
-  <span class="tx"><span class="tag ${a.by.startsWith('你') ? '' : 'ok'}">${esc(a.by)}${a.resume ? ' · 发了简历' : ''}</span>${a.hr_msg ? '对方：' + esc(a.hr_msg.split(' / ').pop()) + '<br>' : ''}${a.sent ? '回了：' + esc(a.sent) : ''}</span></div>`;
+  <span class="tx"><span class="tag ${a.by.startsWith('你') ? '' : 'ok'}">${esc(a.by)}${a.resume ? ' · 发了简历' : ''}</span>${a.hr_msg ? '对方：' + esc(a.hr_msg.split(' / ').pop()) + '<br>' : ''}${a.sent ? (a.self ? '你回复：' : '回了：') + esc(a.sent) : a.preview ? '消息摘要：' + esc(a.preview) : ''}</span></div>`;
 const closedRow = a => `<div class="log"><time>${esc(t5(a.time))}</time><span class="co">${esc(a.company)}<small>${esc(a.name)} · ${esc(a.job || '')}</small></span>
   <span class="tx"><span class="tag">${esc((S.closings.find(c => c.key === a.closing) || {}).label || '结束语')} · ${esc(a.by)}</span>${esc(a.sent || a.hr_msg)}</span></div>`;
 const history = new Map();
@@ -800,8 +809,9 @@ function bossRecordView(id, sub, target) {
   const chat = chats[id];
   return focusBar(`${row.company} · ${row.job || '岗位待核对'} · ${row.name}`, back)
     + `<div class="item open focused"><div class="item-b"><div><div class="detail"><span></span><div>
-    <div class="lab">对方说</div><div class="quote">${esc(row.hr_msg || '（没有保存原话）')}</div>
-    ${row.sent ? `<div class="why"><div class="lab">已发出的回复</div>${esc(row.sent)}</div>` : ''}
+    ${row.hr_msg ? `<div class="lab">对方说</div><div class="quote">${esc(row.hr_msg)}</div>` : ''}
+    ${row.sent ? `<div class="why"><div class="lab">${row.self ? '你回复的消息' : '已发出的回复'}</div>${esc(row.sent)}</div>` : ''}
+    ${row.preview ? `<div class="lab">消息摘要（归属待核对）</div><div class="quote">${esc(row.preview)}</div>` : ''}
     ${entry?.verifiedPosition ? `<div class="why">已核实 ${esc(entry.verifiedPosition.salary)} · <a href="${esc(entry.verifiedPosition.url)}" target="_blank" rel="noopener">查看原职位</a></div>` : ''}
     </div><div class="acts"><button class="btn" data-read-history="${esc(id)}" ${pending[id] ? 'disabled' : ''}>读取 Boss 原对话</button></div>
     ${chat ? `<div class="chat">${chat.msgs.map(m => `<div class="${m.startsWith('我：') ? 'me' : 'sys'}">${esc(m)}</div>`).join('')}</div>` : ''}</div></div></div></div>`;
@@ -876,6 +886,17 @@ const WD = ['一', '二', '三', '四', '五', '六', '日'];
 function monday(off) { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7) + off * 7); return d; }
 let calSel = '', tableTrash = false, calendarTrash = false;
 const op = (action, label, id = '', cls = '') => '<button type="button" class="btn ' + cls + '" data-local="' + action + '" data-local-id="' + esc(id) + '">' + label + '</button>';
+const calendarTime = e => esc(e.start) + (e.end ? ' – ' + esc(e.end.slice(0,10) === e.start.slice(0,10) ? e.end.slice(11) : e.end) : '');
+function calendarActions(event) {
+  const remote = event.externalId && CAL.feishuConnected;
+  if (remote ? !CAL.feishuEditable?.includes(event.externalId) : !CAL.events.some(e=>e.id === event.id)) return '';
+  const type = remote ? 'feishu' : 'event';
+  const id = remote ? event.externalId : event.id;
+  const button = (kind, label, path) => `<button type="button" class="btn" data-local="${type}-${kind}" data-local-id="${esc(id)}" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg></button>`;
+  return '<span class="cal-actions">' +
+    button('edit',remote ? '编辑飞书日程' : '编辑日程','m4 16 12-12 4 4-12 12H4zM14 6l4 4') +
+    button('remove',remote ? '删除飞书日程' : '移到回收站','M4 6h16m-14 0 1 14h10l1-14M9 6V3h6v3m-5 4v6m4-6v6') + '</span>';
+}
 const trashButton = (kind, active, count) => op(kind + '-trash', active ? '返回列表' : '回收站' + (count ? ' ' + count : ''));
 const importButton = () => S?.feishuImport ? op('import', '从飞书导入') : '';
 function calendarPage() {
@@ -884,6 +905,13 @@ function calendarPage() {
   if (calendarTrash) return ph('日历回收站', '', tools) + (CAL.archived || []).map(e =>
     '<div class="warnbox"><h4>' + esc(e.title) + '</h4><div class="acts">' + esc(e.start) + op('event-restore', '恢复日程', e.id) + '</div></div>').join('') +
     (CAL.archived?.length ? '' : '<div class="empty">回收站是空的。</div>');
+  const issueRow = (e, actions = true) => '<div class="cal-issue-row"><span>' + esc(e.title) + ' <span class="mute">· ' +
+    calendarTime(e) + (e.externalId && CAL.feishuConnected ? ' · 飞书' : '') + '</span></span>' + (actions ? calendarActions(e) : '') + '</div>';
+  const summary = item => '<div class="cal-issue"><strong>' + esc(item.reason || (item.kind === 'duplicate' ? '疑似重复' : '已登记的日程时间重叠')) + '</strong>' +
+    issueRow(item.event, Boolean(item.kind)) + item.with.map(e=>issueRow(e)).join('') + '</div>';
+  const alerts = [...(CAL.pending || []),...(CAL.issues || [])];
+  const conflictPanel = alerts.length ? '<section class="warnbox" aria-label="日历待核对"><h4>日历待核对</h4>' +
+    alerts.map(summary).join('') + '</section>' : '';
   const m = monday(wkOff), today = localDay(new Date());
   const days = Array.from({ length:7 }, (_, i) => { const d = new Date(m); d.setDate(d.getDate() + i); return localDay(d); });
   const evHtml = e => '<button class="ev ' + (e.start.slice(0, 10) < today ? 'past' : '') + '" data-ev="' + esc(e.id) + '"><div class="tm">' +
@@ -892,14 +920,17 @@ function calendarPage() {
   const grid = '<div class="wk">' + days.map((d, i) => '<div class="dh ' + (d === today ? 'today' : '') + '">周' + WD[i] + ' ' + d.slice(5) + '</div>').join('') +
     days.map(d => '<div class="dc ' + (d < today ? 'past' : '') + '">' + CAL.events.filter(e => e.start.slice(0,10) === d).map(evHtml).join('') + '</div>').join('') + '</div>';
   const sel = CAL.events.find(e => e.id === calSel);
-  const detail = sel ? '<div class="warnbox" style="border-color:var(--line);background:#fafafa"><h4>' + esc(sel.title) + '</h4><div>' + esc(sel.start) +
+  const detail = sel ? '<div id="calendar-detail" class="warnbox" style="border-color:var(--line);background:#fafafa"><h4>' + esc(sel.title) + '</h4><div>' + esc(sel.start) +
     (sel.end ? ' – ' + esc(sel.end.slice(0,10) === sel.start.slice(0,10) ? sel.end.slice(11) : sel.end) : '') + (sel.place ? ' · ' + esc(sel.place) : '') + '</div>' +
     (sel.row ? '<div class="mute">投递表 · ' + esc(sel.row.company + ' · ' + sel.row.job) + '</div>' : '') +
     (sel.desc ? '<div class="mute" style="white-space:pre-wrap">' + esc(sel.desc) + '</div>' : '') +
-    '<div class="acts">' + op('event-edit','编辑日程',sel.id,'solid') + op('event-remove','移到回收站',sel.id,'ghost') +
-    (sel.meet ? '<a class="btn" href="' + esc(sel.meet) + '" target="_blank" rel="noopener noreferrer">会议链接</a>' : '') +
-    (sel.link ? '<a class="btn ghost" href="' + esc(sel.link) + '" target="_blank" rel="noopener noreferrer">飞书原日程 ↗</a>' : '') + '</div></div>' : '';
-  return ph('日历', '', tools) + (CAL.err ? '<div class="banner">' + esc(CAL.err) + '</div>' : '') +
+    (!sel.meet && /面试|面谈|笔试|一面|二面|终面/.test(sel.title) ? '<p class="mute">还没有核对到入会链接，请查看招聘方的原邀请。</p>' : '') +
+    '<div class="acts">' +
+    (sel.meet ? '<a class="btn solid" href="' + esc(sel.meet) + '" target="_blank" rel="noopener noreferrer">进入原会议 ↗</a>' : '') +
+    (sel.invitationUrl ? '<a class="btn" href="' + esc(sel.invitationUrl) + '" target="_blank" rel="noopener noreferrer">查看原邀请 ↗</a>' : '') +
+    (sel.link ? '<a class="btn ghost" href="' + esc(sel.link) + '" target="_blank" rel="noopener noreferrer">打开飞书日程 ↗</a>' : '') +
+    calendarActions(sel) + '</div></div>' : '';
+  return ph('日历', '', tools) + (CAL.err || CAL.availabilityError ? '<div class="banner">' + esc(CAL.err || CAL.availabilityError) + '</div>' : '') + conflictPanel +
     '<div class="wknav"><button class="btn" data-cal="prev">‹ 上周</button><button class="btn" data-cal="now">本周</button><button class="btn" data-cal="next">下周 ›</button><span class="ttl">' + days[0].slice(5) + ' – ' + days[6].slice(5) + '</span></div>' + grid + detail;
 }
 function tablePage() {
@@ -931,10 +962,12 @@ function tablePage() {
 }
 function editLocal(type, row = {}) {
   const isApp = type === 'app';
+  const feishu = type === 'feishu';
   const form = $('#localForm');
   form.dataset.localType = type;
   form.dataset.recordId = row.id || '';
-  $('#localTitle').textContent = (row.id ? '编辑' : isApp ? '新增' : '新建') + (isApp ? '投递' : '日程');
+  $('#localForm').dataset.version = row.version || '';
+  $('#localTitle').textContent = (row.id ? '编辑' : isApp ? '新增' : '新建') + (isApp ? '投递' : feishu ? '飞书日程' : '日程');
   const input = (name, label, type = 'text', required = false, value = row[name]) =>
     '<label style="display:grid;gap:4px">' + label + '<input name="' + name + '" type="' + type + '" value="' + esc(value) + '"' + (required ? ' required' : '') + '></label>';
   const area = (name, label) => '<label style="display:grid;gap:4px">' + label + '<textarea name="' + name + '" rows="3">' + esc(row[name]) + '</textarea></label>';
@@ -942,19 +975,22 @@ function editLocal(type, row = {}) {
   const current = row.status || '推进中';
   const statuses = [...new Set(['推进中','已回复','Offer','淘汰',current])];
   const targets = CAL?.applications || [];
+  const times = input('title','日程名称','text',true) + input('start','开始时间','datetime-local',true,(row.start || '').replace(' ','T')) +
+    input('end','结束时间','datetime-local',feishu,(row.end || '').replace(' ','T'));
   $('#localFields').innerHTML = isApp ?
     input('company','公司','text',true) + input('job','岗位','text',true) + input('url','原职位链接','url') + input('city','城市') +
     '<label style="display:grid;gap:4px">状态<select name="status">' + statuses.map(x => option(x,x,x === current)).join('') + '</select></label>' +
     input('applied','投递日期','date') + area('notes','备注') :
-    input('title','日程名称','text',true) + input('start','开始时间','datetime-local',true,(row.start || '').replace(' ','T')) +
-    input('end','结束时间','datetime-local',false,(row.end || '').replace(' ','T')) + input('place','地点') + input('meet','会议链接','url') +
+    feishu ? times + (row.meet ? '<a href="' + esc(row.meet) + '" target="_blank" rel="noopener noreferrer">查看原会议链接 ↗</a>' : '') :
+    times + input('place','地点') + input('meet','会议链接','url') +
     '<label style="display:grid;gap:4px">关联岗位<select name="rowId">' + option('','暂不关联',!row.rowId) +
     (row.rowId && !targets.some(x => x.id === row.rowId) ? option(row.rowId,'原岗位已移到回收站',true) : '') +
     targets.map(r => option(r.id,[r.company,r.job,r.city,r.url ? r.url.split('/').pop().slice(0,18) : ''].filter(Boolean).join(' · '),r.id === row.rowId)).join('') + '</select></label>' + area('desc','备注');
   $('#localDlg').showModal();
 }
 $('#localCancel').onclick = () => { if (!$('#localForm button[type=submit]').disabled) $('#localDlg').close(); };
-const localApi = type => '/api/workspace/' + (type === 'app' ? 'application' : 'event');
+const feishuEventApi = '/api/calendar/feishu-event';
+const localApi = type => type === 'feishu' ? feishuEventApi : '/api/workspace/' + (type === 'app' ? 'application' : 'event');
 async function reloadLocal() { TABLE = null; CAL = null; INBOX = null; await ensureData(true); }
 $('#localForm').onsubmit = async ev => {
   ev.preventDefault();
@@ -962,8 +998,9 @@ $('#localForm').onsubmit = async ev => {
   save.disabled = true;
   try {
     const input = Object.fromEntries(new FormData(form));
-    const result = await api('POST', localApi(form.dataset.localType), { ...input, kind:'save', id:form.dataset.recordId });
-    if (form.dataset.localType === 'event') {
+    const type = form.dataset.localType;
+    const result = await api('POST', localApi(type), { ...input, kind:'save', id:form.dataset.recordId, version:form.dataset.version });
+    if (type !== 'app') {
       calSel = result.id;
       const d = new Date(input.start);
       const target = new Date(d.getFullYear(),d.getMonth(),d.getDate());
@@ -971,7 +1008,7 @@ $('#localForm').onsubmit = async ev => {
         Date.UTC(monday(0).getFullYear(),monday(0).getMonth(),monday(0).getDate())) / 604800000);
     }
     $('#localDlg').close();
-    toast('ok','已保存到工作台');
+    toast('ok',type === 'feishu' ? '已保存到飞书日历' : '已保存到工作台');
     await reloadLocal();
   } catch (err) { toast('err',err.message); }
   finally { save.disabled = false; }
@@ -990,6 +1027,20 @@ document.addEventListener('click', async e => {
     return;
   }
   const [type, kind] = action.split('-'), isApp = type === 'app';
+  if (type === 'feishu') {
+    b.disabled = true;
+    try {
+      const row = await api('GET',feishuEventApi + '?id=' + encodeURIComponent(id));
+      if (kind === 'edit') return editLocal(type,row);
+      if (kind !== 'remove' || !await ask({ k:'飞书日历', title:'删除这条飞书日程？',
+        to:row.title, msg:row.start + ' 至 ' + row.end + '（北京时间）。删除后无法从工作台恢复。', ok:'删除日程', danger:true })) return;
+      await api('POST',feishuEventApi,{ kind, id, version:row.version });
+      toast('ok','已从飞书日历删除');
+      await reloadLocal();
+    } catch (err) { toast('err',err.message); }
+    finally { b.disabled = false; }
+    return;
+  }
   if (kind === 'trash') { if (isApp) { tableTrash = !tableTrash; tq = ''; } else calendarTrash = !calendarTrash; return render(); }
   if (kind === 'new') return editLocal(type);
   const items = isApp ? TABLE : CAL;
@@ -1056,7 +1107,12 @@ document.addEventListener('click', async e => {
     wkOff = k === 'prev' ? wkOff - 1 : k === 'next' ? wkOff + 1 : 0; return render();
   }
   const ev = e.target.closest('[data-ev]');
-  if (ev) { calSel = calSel === ev.dataset.ev ? '' : ev.dataset.ev; return render(); }
+  if (ev) {
+    calSel = calSel === ev.dataset.ev ? '' : ev.dataset.ev;
+    render();
+    if (calSel) $('#calendar-detail')?.scrollIntoView({block:'nearest'});
+    return;
+  }
   const st = e.target.closest('[data-tst]');
   if (st) { tst = st.dataset.tst; return render(); }
   const cl = e.target.closest('[data-cl]');

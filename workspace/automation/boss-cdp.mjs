@@ -113,7 +113,7 @@ else JSON.stringify({ x: __t.x, y: __t.y });`));
     console.log(`CLICKED ${at.x},${at.y}`);
   } else if (cmd === 'wake' || cmd === 'show') {
     // 让页面处于「可见」状态（2026-11-16 查到的发简历失败根因）：窗口最小化时页面是 hidden，requestAnimationFrame 不跑，
-    // Boss 的简历弹窗停在 v-enter 动画里，点「发送」没反应；发文字不受影响。窗口最小化就恢复成普通大小并挪到屏幕外（不挡菲菲），
+    // Boss 的简历弹窗停在 v-enter 动画里，点「发送」没反应；发文字不受影响。窗口最小化就恢复成普通大小并挪到屏幕外（不挡用户），
     // 再看 visibilityState。专用 Chrome 要带 --disable-backgrounding-occluded-windows 启动，否则挪到屏幕外也还是 hidden。
     let vis = await evaluate(send, 'document.visibilityState');
     if (cmd === 'show' || vis !== 'visible') {

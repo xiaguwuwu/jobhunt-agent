@@ -1,6 +1,7 @@
 const path = require('node:path');
 const L = require('./lib.js');
 const P = require('./position.js');
+const { invitationLink } = require('./meeting-link.js');
 const model = require('./model-provider.js');
 const { chatJSON } = require('./llm.js');
 const servers = {
@@ -48,7 +49,9 @@ async function connect(input) {
 }
 const store = c => path.join(L.stateDir(), 'interview-mail-' + require('node:crypto').createHash('sha256').update(c.email).digest('hex').slice(0,20) + '.json');
 const stored = (c = config()) => c ? Object.values(L.readJSON(store(c), {}).messages || {}) : [];
+const updates = (c = config()) => c ? Object.values(L.readJSON(store(c), {}).updates || {}) : [];
 const topic = /面试|笔试|面谈|复试|测评|interview|assessment|screening/i;
+const recruiting = /面试|笔试|面谈|复试|测评|招聘|岗位|职位|简历|录用|应聘|interview|assessment|screening|recruit|application|\boffer\b/i;
 function confirmTime(text, expected) {
   const m = String(expected || '').match(/^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)$/);
   if (!m) return '';
@@ -64,10 +67,10 @@ async function extract({ id, subject, content, receivedAt }, classify = chatJSON
   const rawCompany = str(r.company), rawJob = str(r.job), quote = str(r.quote,500);
   const company = rawCompany && P.key(text).includes(P.key(rawCompany)) ? rawCompany : '';
   const job = rawJob && P.key(text).includes(P.key(rawJob)) ? rawJob : '';
-  const urls = [str(r.positionLink,1500),str(r.meetingLink,1500)].map(u => /^https:\/\//i.test(u) && text.includes(u) ? u : '');
-  return { id, subject, receivedAt, company, job, interview:true, positionLink:urls[0],
+  const positionLink = str(r.positionLink,1500);
+  return { id, subject, receivedAt, company, job, interview:true, positionLink:/^https:\/\//i.test(positionLink) && text.includes(positionLink) ? positionLink : '',
     interviewAt:quote && text.includes(quote) && !r.tentative ? confirmTime(quote,str(r.start)) : '',
-    interviewPlace:str(r.place), meetingLink:urls[1], interviewRound:str(r.round,12), tentative:r.tentative === true };
+    interviewPlace:str(r.place), meetingLink:invitationLink(text), interviewRound:str(r.round,12), tentative:r.tentative === true };
 }
 let checking = null;
 function refresh(c = config()) {
@@ -78,7 +81,9 @@ function refresh(c = config()) {
 async function scan(c) {
   if (!c) return { checked:0, added:0 };
   const source = store(c), previous = L.readJSON(source, { messages:{}, seen:[] });
+  previous.updates ||= {};
   const accepted = new Set(previous.seen), candidates = [];
+  const canClassify = Boolean(model.keyFor(model.load()));
   await withInbox(c, async client => {
     const lock = await client.getMailboxLock('INBOX', { readOnly:true });
     try {
@@ -87,8 +92,15 @@ async function scan(c) {
       if (!uids.length) return;
       for await (const m of client.fetch(uids, { uid:true, envelope:true, size:true }, { uid:true })) {
         const sourceId = String(client.mailbox.uidValidity) + ':' + m.uid;
-        if (m.size > 200000 || !topic.test(m.envelope?.subject || '')) { accepted.add(sourceId); continue; }
-        candidates.push({ uid:m.uid, sourceId, envelope:m.envelope });
+        const subject = m.envelope?.subject || '';
+        const messageId = m.envelope?.messageId || sourceId;
+        const id = c.provider + ':' + require('node:crypto').createHash('sha256').update(c.email + ':' + messageId).digest('hex');
+        const url = c.provider === 'gmail' && m.envelope?.messageId ? 'https://mail.google.com/mail/?authuser=' +
+          encodeURIComponent(c.email) + '#search/' + encodeURIComponent('rfc822msgid:' + messageId.replace(/^<|>$/g,'')) : '';
+        if (recruiting.test(subject)) previous.updates[id] = { id, subject:subject.slice(0,250),
+          receivedAt:m.envelope?.date?.toISOString() || '', url };
+        if (m.size > 200000 || !topic.test(subject)) { accepted.add(sourceId); continue; }
+        if (canClassify) candidates.push({ uid:m.uid, sourceId, envelope:m.envelope, id, url });
       }
       for (const row of candidates.slice(-10)) {
         const message = await client.fetchOne(row.uid, { source:true }, { uid:true });
@@ -96,16 +108,14 @@ async function scan(c) {
       }
     } finally { lock.release(); }
   });
+  previous.updates = Object.fromEntries(Object.entries(previous.updates).sort((a,b) =>
+    b[1].receivedAt.localeCompare(a[1].receivedAt)).slice(0,120));
+  previous.seen = [...accepted].slice(-800);
+  L.writeJSONAtomic(source, previous);
   let added = 0;
   for (const row of candidates.filter(x => typeof x.content === 'string')) {
-    const messageId = row.envelope?.messageId || row.sourceId;
-    const id = c.provider + ':' + require('node:crypto').createHash('sha256').update(c.email + ':' + messageId).digest('hex');
-    const result = await extract({ id, subject:row.envelope?.subject || '', content:row.content, receivedAt:row.envelope?.date?.toISOString() || '' });
-    if (result && c.provider === 'gmail' && row.envelope?.messageId) {
-      result.url = 'https://mail.google.com/mail/?authuser=' + encodeURIComponent(c.email) + '#search/' +
-        encodeURIComponent('rfc822msgid:' + row.envelope.messageId.replace(/^<|>$/g,''));
-    }
-    if (result) { previous.messages[id] = result; added++; }
+    const result = await extract({ id:row.id, subject:row.envelope?.subject || '', content:row.content, receivedAt:row.envelope?.date?.toISOString() || '' });
+    if (result) { previous.messages[row.id] = { ...result, url:row.url }; added++; }
     accepted.add(row.sourceId);
     previous.seen = [...accepted].slice(-800);
     L.writeJSONAtomic(source, previous);
@@ -115,4 +125,4 @@ async function scan(c) {
   return { checked:candidates.filter(r => r.content !== undefined).length, added };
 }
 
-module.exports = { config, clean, connect, refresh, stored, smtp, extract, address };
+module.exports = { config, clean, connect, refresh, stored, updates, smtp, extract, address };

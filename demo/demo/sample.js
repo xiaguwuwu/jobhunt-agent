@@ -10,21 +10,21 @@
     row('content','青屿工坊（示例）','AI 产品经理','杭州','https://careers.example.test/content'),
     row('platform','青屿工坊（示例）','AI 产品经理','上海','https://careers.example.test/platform'),
   ];
-  const events = [], received = new Set();
-  let pending = [], boss = null, emailBatch = null;
+  const events = [];
+  let pending = [], boss = null, emailBatch = null, scanned = false, interviewsScheduled = 0;
   function schedule(id, job, start) {
-    received.add(id);
     if (events.some(e => e.rowId === job.id && e.start === start)) return;
-    events.push({ id:'event-' + id, rowId:job.id, title:job.company + ' 一面｜' + job.job, start,
+    events.push({ id:'event-' + id, rowId:job.id, title:job.company + ' 一面｜' + job.city + ' · ' + job.job, start,
       end:'', place:'线上', desc:'示例来信已核对', row:job });
     job.status = '已回复';
     job.rounds.push({ name:'一面', time:start });
     job.progress = '面试已登记 · ' + start;
+    interviewsScheduled++;
   }
   const snapshot = () => ({
     sample:true, isolated:true, auto:false,
-    interview:{ pending, history:received.size },
-    profile:{ direction:'AI 产品经理' },
+    interview:{ pending, history:interviewsScheduled, scanned },
+    profile:{ direction:'AI 产品经理 · 上海' },
     account:{ provider:'gmail',email:'candidate@example.test',secretVariable:'SAMPLE_MAIL_KEY' },
     model:{ protocol:'openai',endpoint:'https://api.example.test/v1',model:'sample-model',keyVariable:'SAMPLE_MODEL_KEY' },
     modelConfigured:true, searchConfigured:true, searchVariable:'SAMPLE_SEARCH_KEY', boss, emailBatch,
@@ -47,12 +47,15 @@
     })),
     'POST /api/agent/scan': () => {
       const committed = [];
-      if (!received.has('fixed')) {
+      if (!scanned) {
         schedule('fixed', applications[0], day + ' 14:00');
         schedule('duplicate', applications[0], day + ' 14:00');
-        committed.push('fixed','duplicate');
-        pending = [{ id:'uncertain', subject:'面试邀请缺少职位链接', company:applications[1].company, job:applications[1].job,
-          reason:'同公司有两个同名岗位，请核对原职位', start:day+' 16:00', candidates:applications.slice(0,2) }];
+        committed.push('fixed');
+        scanned = true;
+        pending = [{ id:'uncertain', subject:'面试邀请缺少职位链接',
+          excerpt:'你好，邀请你参加上海团队的 AI 产品经理一面，今天 16:00 线上沟通。',
+          reason:'青屿工坊的杭州和上海团队都在招 AI 产品经理。请根据来信中的城市选择岗位。',
+          start:day+' 16:00', candidates:applications.slice(0,2).filter(job => !job.archivedAt) }];
       }
       return { committed,pending };
     },
@@ -70,13 +73,13 @@
       if (b.confirm !== true) throw new Error('需确认启动模拟');
       if (boss) return { sample:true,count:0 };
       const jobs = Array.from({length:10},(_,i)=>({ company:'示例招聘方 ' + (i + 1),title:'产品经理 · BOSS 样例 ' + (i + 1) }));
-      jobs.forEach((j,i)=>applications.push(row('boss-'+i,j.company,j.title,'杭州','')));
+      jobs.forEach((j,i)=>applications.push({ ...row('boss-'+i,j.company,j.title,'杭州',''), progress:'BOSS 模拟投递完成' }));
       boss = { state:'done',count:jobs.length,jobs,sample:true };
       return boss;
     },
     'POST /api/agent/email/discover': b => {
       if (emailBatch) return emailBatch;
-      const jobs = Array.from({length:10},(_,i)=>({ id:'mail-'+i,company:'示例招聘方 ' + (i + 1),
+      const jobs = Array.from({length:10},(_,i)=>({ id:'mail-'+i,company:'邮件样例招聘方 ' + (i + 1),
         job:String(b.query || '产品经理').slice(0,120), email:'apply-'+(i + 1)+'@example.test',
         subject:'示例应聘邮件',body:'您好，我希望应聘贵公司的岗位。随信附上样例简历。',status:'ready' }));
       emailBatch = { id:'sample-batch',sample:true,resumeName:'样例简历.pdf',jobs };
@@ -86,7 +89,7 @@
       if (!emailBatch || b.id !== emailBatch.id || b.confirm !== true) throw new Error('请先预览并确认');
       for (const j of emailBatch.jobs) if (j.status === 'ready' && b.selected.includes(j.id)) {
         j.status = 'sent';
-        applications.push(row(j.id,j.company,j.job,'上海',''));
+        applications.push({ ...row(j.id,j.company,j.job,'',''), progress:'邮件模拟发送成功' });
       }
       return emailBatch;
     },

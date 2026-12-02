@@ -8,7 +8,7 @@ JobHuntBot is a local-first job search workbench that links interview invitation
 
 [打开网页演示](https://musteats.top/jobhunt-agent/demo/#/agent) · [下载 Windows 版](https://github.com/xiaguwuwu/jobhunt-agent/releases/latest)
 
-网页演示使用虚构账号和岗位。可以检查样例面试邮件，处理一个同名岗位的歧义，或模拟 BOSS 和邮件批次。刷新即可重置样例。连接账号、查真实邮件和投递在本机工作台完成。
+网页演示使用虚构账号和岗位。GitHub Releases 上的预编译 Windows 包按发布版本保存。本页新增功能可从最新源码使用。可以检查样例面试邮件，处理一个同名岗位的歧义，或模拟 BOSS 和邮件批次。刷新即可重置样例。连接账号、查真实邮件和投递在本机工作台完成。
 
 ## 配置与接入
 
@@ -35,10 +35,12 @@ JobHuntBot is a local-first job search workbench that links interview invitation
 | 网上找岗（邮件投递用） | `JOBHUNT_AGENT_SEARCH_KEY` | 从 [Brave Search API](https://brave.com/search/api/) 获取密钥。演练和 BOSS 投递无需这一项。 |
 
 1. 在「邮箱账号」选择 Gmail 或 QQ，填自己的邮箱地址、对应的变量名，点「验证并连接邮箱」。看到「当前连接」和自己的地址即验证完成。
-2. 在「模型接口」填服务商给出的接口协议、地址和模型名。DeepSeek 示例为「OpenAI 兼容 / DeepSeek」、`https://api.deepseek.com`、`deepseek-flash`。点「测试模型连接」，通过后点「保存模型设置」。也可按服务商说明配置 Claude Messages 或 Gemini GenerateContent。[DeepSeek 官方配置](https://api-docs.deepseek.com/)
-3. 在「求职档案」保存目标岗位、能用于写投递内容的本人经历，以及简历 PDF 的完整路径，例如 `C:\Users\你的用户名\Documents\简历.pdf`。路径包含空格也无需加引号。
+2. 在「模型接口」填服务商给出的接口协议、地址和模型名。可以直接填自己的 Key，本次运行有效。要长期使用，可设置 Windows 用户变量。DeepSeek 示例为「OpenAI 兼容 / DeepSeek」、`https://api.deepseek.com`、`deepseek-flash`。点「测试模型连接」，通过后点「保存模型设置」。[DeepSeek 官方配置](https://api-docs.deepseek.com/)
+3. 在「求职档案」选择可选中文字的 PDF，点「导入简历」。可先核对提取的文字，再按需用已配置的模型生成经历和方向草稿。核对文字后点「保存求职档案」。上传的文件保存在本机，可作为邮件附件。
 
-正式版的「批量投递」会联系真实招聘方。BOSS 每批最多联系 10 个岗位。邮件先预览收件人、正文和附件，再由你确认；回执表示发信服务器已接收。使用来信整理和邮件找岗时，模型会收到为处理任务所需的来信、岗位信息或经历。
+「消息汇总」可读取已登录 BOSS 的近期消息和已连接邮箱的招聘来信。面试邀请仍在「面试邮件」里单独核对。
+
+正式版的「批量投递」会联系真实招聘方。BOSS 每批最多发 10 个站内招呼，附件在 BOSS 聊天里发送。邮件先预览收件人、正文和附件，再由你确认。回执表示发信服务器已接收。使用简历分析、来信整理或邮件找岗时，模型会收到为处理任务所需的简历文字、来信、岗位信息或经历。
 
 ### 从源码运行
 
@@ -47,12 +49,32 @@ JobHuntBot is a local-first job search workbench that links interview invitation
 ```powershell
 cd workspace/console
 npm ci --ignore-scripts
-node server.js --agent-local
+npm start
 ```
 
-改用 `node server.js --agent-sample` 可启动隔离的样例工作台。源码运行可通过 `JOBHUNT_AGENT_DATA` 指定独立数据目录，通过 `JOBHUNT_AGENT_PORT` 指定正式工作台端口。
+改用 `npm run sample` 可启动隔离的样例工作台。源码运行可通过 `JOBHUNT_AGENT_DATA` 指定独立数据目录，通过 `JOBHUNT_AGENT_PORT` 指定正式工作台端口。
 
 在「面试邮件」可手动检查，也可开启自动整理。工作台运行期间会检查已连接邮箱，把能核实的邀请关联到岗位和日历。
+
+### 求职记忆和面试提醒
+
+在「账号和模型 → 求职档案」可以导出已保存的求职方向和经历。导入会先填入草稿，核对后点「保存求职档案」。简历附件、邮箱连接和本机记录留在原工作台。
+
+Telegram 提醒可独立开启。在 [BotFather](https://core.telegram.org/bots/tutorial) 创建机器人并向它发 `/start`，把 Bot Token 保存为 Windows 用户变量 `JOBHUNT_TELEGRAM_BOT_TOKEN`。然后进入「账号和模型 → 消息提醒」，填写自己的数字私聊 ID，点「发送测试并启用」。工作台只推送新出现的待确认面试和自动登记的面试摘要。要后台检查，在「面试邮件」开启自动整理。
+
+### 验证和打包
+
+在仓库根目录按顺序运行以下命令。
+
+```powershell
+npm --prefix workspace/console ci --ignore-scripts
+npm --prefix workspace/console test
+npm --prefix mcp ci --ignore-scripts
+npm --prefix mcp test
+pwsh -NoProfile -File build-windows.ps1
+```
+
+前四条命令可用样例测试工作台与 MCP。打包需要 Windows x64 和已安装的官方 Node.js 24 或以上版本。安装包生成在 `dist/JobHuntBot-Agent-Windows-x64.zip`。
 
 ### 让其他 AI Agent 协作
 
@@ -79,7 +101,8 @@ node server.js --agent-local
 | `list_applications` | 公司、岗位、状态、城市和原职位链接。支持查询。 |
 | `list_interviews` | 日程标题、时间和关联岗位。支持查询。 |
 | `list_interview_reviews` | 需要确认的原因和候选岗位。 |
+| `get_setup_status` | 简历、模型和邮箱的配置状态，以及两个渠道的消息条数。 |
 
 工具只读取指定的本机端口。返回数据会提供给连接的 AI 客户端，记录备注、会议信息链接、邮件正文和密钥留在工作台。真正发送、删除及确认由使用者在工作台完成。
 
-运行 `npm --prefix mcp test` 可以用虚构记录检查模型客户端能否发现和调用三个工具。
+运行 `npm --prefix mcp test` 可以用虚构记录检查模型客户端能否发现和调用这些工具。

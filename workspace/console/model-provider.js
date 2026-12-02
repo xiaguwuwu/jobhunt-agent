@@ -2,6 +2,7 @@ const path = require('node:path');
 const L = require('./lib.js');
 
 const file = () => path.join(L.stateDir(), 'model-provider.json');
+let sessionKey = null;
 const defaultModel = () => ({
   protocol:'openai', endpoint:(process.env.JOBHUNT_AGENT_ISOLATED !== '1' && process.env.DEEPSEEK_BASE_URL) || 'https://api.deepseek.com',
   model:process.env.JOBHUNT_AGENT_ISOLATED === '1' ? 'deepseek-flash' : process.env.DEEPSEEK_MODEL || 'deepseek-chat',
@@ -34,6 +35,18 @@ function secret(name) {
     return out.match(new RegExp('^\\s*' + name + '\\s+REG_\\w+\\s+(.+)$','m'))?.[1].trim() || '';
   } catch (_) { return ''; }
 }
+function suppliedKey(value) {
+  if (!value) return '';
+  if (typeof value !== 'string' || value.length > 4096 || /[\r\n]/.test(value)) throw new Error('请核对模型密钥');
+  return value.trim();
+}
+function keyFor(config) {
+  return sessionKey?.endpoint === config.endpoint && sessionKey.keyVariable === config.keyVariable ?
+    sessionKey.value : secret(config.keyVariable);
+}
+function setSessionKey(config, key) {
+  if (key) sessionKey = { endpoint:config.endpoint, keyVariable:config.keyVariable, value:key };
+}
 function request(config, system, user, key) {
   const { protocol, endpoint, model } = config;
   const headers = { 'Content-Type':'application/json' };
@@ -54,7 +67,7 @@ function request(config, system, user, key) {
     body:{ model, ...(config.legacy ? { temperature:0.2, response_format:{type:'json_object'} } : {}),
       messages:[{role:'system',content:system},{role:'user',content:user}] } };
 }
-async function call(config, system, user, { timeoutMs = 60000, fetchImpl = fetch, key = secret(config.keyVariable) } = {}) {
+async function call(config, system, user, { timeoutMs = 60000, fetchImpl = fetch, key = keyFor(config) } = {}) {
   if (!key) throw new Error('尚未设置 ' + config.keyVariable);
   const req = request(config, system + '\n只输出一个 JSON 对象，不要用 Markdown。', user, key);
   let result;
@@ -79,4 +92,4 @@ async function ping(config = load(), options) {
   return { ok:true };
 }
 
-module.exports = { load, clean, save, secret, request, call, ping };
+module.exports = { load, clean, save, secret, suppliedKey, keyFor, setSessionKey, request, call, ping };
